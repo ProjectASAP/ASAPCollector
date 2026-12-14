@@ -48,7 +48,7 @@ use futures::StreamExt;
 
 use super::codec::ScalarPoint;
 use super::config::SKETCH_TYPES;
-use super::planner_views::{CollectorView, PlannerViews};
+use super::views_file::{CollectorView, CollectorViews};
 use crate::envelope::{SketchEnvelope, SketchType, ViewIdentity};
 use crate::matchers::write_series_key;
 use crate::observation::{KeyValue, Observation, ObservationValueKind, SourceDescriptor};
@@ -84,7 +84,7 @@ pub struct ViewExecutor {
     /// The views, by source metric name.
     metrics: HashMap<String, SourceMetric, ahash::RandomState>,
     pool: LocalPool,
-    /// Per view, in [`PlannerViews::views`] order.
+    /// Per view, in [`CollectorViews::views`] order.
     counts: Vec<ViewCounts>,
 }
 
@@ -194,7 +194,7 @@ struct RefreshGroup {
 
 /// What a view's states are emitted as, and the values its summary takes.
 struct GroupView {
-    /// Its position in [`PlannerViews::views`].
+    /// Its position in [`CollectorViews::views`].
     index: usize,
     identity: Arc<ViewIdentity>,
     output_metric_name: String,
@@ -277,12 +277,12 @@ impl ViewExecutor {
     /// Compiles `views`' sub-DAG with every output as a root, and groups the
     /// outputs by source metric and tumbling width. Fails on a view whose
     /// states the collector cannot encode.
-    pub fn new(views: &PlannerViews) -> Result<Self, Error> {
+    pub fn new(views: &CollectorViews) -> Result<Self, Error> {
         Self::with_instance_id(views, random_instance_id())
     }
 
     /// [`Self::new`] with collector instance id `instance_id` (tests, and golden bytes).
-    pub fn with_instance_id(views: &PlannerViews, instance_id: u64) -> Result<Self, Error> {
+    pub fn with_instance_id(views: &CollectorViews, instance_id: u64) -> Result<Self, Error> {
         let roots: Vec<u64> = views.views.iter().map(|v| v.identity.node_id).collect();
         let compiled = compile(&views.dag, &[], &roots)?;
         let mut metrics: HashMap<String, SourceMetric, ahash::RandomState> = HashMap::default();
@@ -457,7 +457,7 @@ impl ViewExecutor {
     }
 
     /// What each view did with its samples so far, in
-    /// [`PlannerViews::views`] order.
+    /// [`CollectorViews::views`] order.
     pub fn counts(&self) -> &[ViewCounts] {
         &self.counts
     }
@@ -1309,7 +1309,7 @@ mod tests {
     /// `samples` through a `ViewExecutor` of `file`, `batch` points per
     /// flush, then drained.
     fn build(file: &str, samples: &[Observation], batch: usize) -> Vec<SketchEnvelope> {
-        let views = super::super::planner_views::parse(file).expect("loads");
+        let views = super::super::views_file::parse(file).expect("loads");
         let mut executor = ViewExecutor::new(&views).expect("compiles");
         let mut out = Vec::new();
         for chunk in samples.chunks(batch) {
@@ -1354,7 +1354,7 @@ mod tests {
         root: u64,
         samples: &[Observation],
     ) -> Map<(String, u64), Vec<u8>> {
-        let views = super::super::planner_views::parse(file).expect("loads");
+        let views = super::super::views_file::parse(file).expect("loads");
         let view = views
             .views
             .iter()
@@ -1468,7 +1468,7 @@ mod tests {
     fn q01_view_builds_ddsketch_states_on_the_executor() {
         let samples = samples();
         let states = build(Q01, &samples, 7);
-        let views = super::super::planner_views::parse(Q01).unwrap();
+        let views = super::super::views_file::parse(Q01).unwrap();
         // 6 series x 3 windows.
         assert_eq!(states.len(), 18);
         let state = by_key(&states)[&(
@@ -1581,7 +1581,7 @@ mod tests {
             .into_iter()
             .partition(|obs| obs.timestamp_ms == T - 5_000 + 10);
         assert_eq!(late.len(), 6);
-        let views = super::super::planner_views::parse(file).unwrap();
+        let views = super::super::views_file::parse(file).unwrap();
         let mut executor = ViewExecutor::new(&views).unwrap();
         let mut windows = Vec::new();
         for chunk in on_time.chunks(7) {
@@ -1716,7 +1716,7 @@ mod tests {
         let (late, on_time): (Vec<Observation>, Vec<Observation>) = samples()
             .into_iter()
             .partition(|obs| obs.timestamp_ms == T - 5_000 + 10);
-        let views = super::super::planner_views::parse(file).unwrap();
+        let views = super::super::views_file::parse(file).unwrap();
         let mut executor = ViewExecutor::with_instance_id(&views, 7).unwrap();
         let mut all = Vec::new();
         for (i, chunk) in on_time.chunks(7).enumerate() {
@@ -1824,7 +1824,7 @@ mod tests {
     /// 1 on base 0 and 2 on base 1.
     #[test]
     fn late_states_with_equal_bytes_have_distinct_sequences() {
-        let views = super::super::planner_views::parse(Q01).unwrap();
+        let views = super::super::views_file::parse(Q01).unwrap();
         let mut executor = ViewExecutor::with_instance_id(&views, 3).unwrap();
         executor.observe(&sample(0, T - 3_000, 1.0));
         executor.observe(&sample(0, T + 2_000, 1.0));
@@ -1861,7 +1861,7 @@ mod tests {
     /// state sequence of a window the previous one already emitted: a full, 0.
     #[test]
     fn a_restart_starts_each_window_with_a_full_of_a_new_instance_id() {
-        let views = super::super::planner_views::parse(Q01).unwrap();
+        let views = super::super::views_file::parse(Q01).unwrap();
         let mut before = ViewExecutor::with_instance_id(&views, 1).unwrap();
         before.observe(&sample(0, T - 3_000, 1.0));
         let first = states(before.emit_open());
@@ -1891,7 +1891,7 @@ mod tests {
     /// emission with no new sample sends nothing.
     #[test]
     fn open_window_emission_keeps_the_window_open() {
-        let views = super::super::planner_views::parse(Q01).unwrap();
+        let views = super::super::views_file::parse(Q01).unwrap();
         let mut executor = ViewExecutor::with_instance_id(&views, 5).unwrap();
         executor.observe(&sample(0, T - 4_000, 1.0));
         let open = states(executor.emit_open());
@@ -1913,7 +1913,7 @@ mod tests {
     /// a flush; beyond it, it is dropped and counted.
     #[test]
     fn late_samples_beyond_retention_are_dropped_and_counted() {
-        let views = super::super::planner_views::parse(Q01).unwrap();
+        let views = super::super::views_file::parse(Q01).unwrap();
         let mut executor = ViewExecutor::new(&views).unwrap();
         let ends = |states: &[SketchEnvelope]| {
             states
@@ -1972,7 +1972,7 @@ mod tests {
         for (i, value) in [(0, f64::NAN), (1, f64::INFINITY), (2, 5e-324)] {
             with_bad.insert(60, sample(i, T - 2_500, value));
         }
-        let views = super::super::planner_views::parse(Q01).unwrap();
+        let views = super::super::views_file::parse(Q01).unwrap();
         let mut executor = ViewExecutor::new(&views).unwrap();
         let mut built = Vec::new();
         for obs in &with_bad {
@@ -2102,7 +2102,7 @@ mod tests {
     #[test]
     fn a_value_one_sketch_refuses_is_dropped_for_that_view_only() {
         let file = mixed_file();
-        let views = super::super::planner_views::parse(&file).expect("loads");
+        let views = super::super::views_file::parse(&file).expect("loads");
         let mut executor = ViewExecutor::new(&views).unwrap();
         for (ts, value) in [
             (T - 4_000, 1.0),
@@ -2140,7 +2140,7 @@ mod tests {
     /// anew and its states keep its own attributes.
     #[test]
     fn closed_series_are_evicted_and_ids_reused() {
-        let views = super::super::planner_views::parse(Q01).unwrap();
+        let views = super::super::views_file::parse(Q01).unwrap();
         let mut executor = ViewExecutor::new(&views).unwrap();
         executor.observe(&sample(0, T - 1_000, 1.0));
         executor.observe(&sample(1, T - 1_000, 2.0));
@@ -2248,7 +2248,7 @@ mod tests {
     /// point's bytes (every identity hashes alike here).
     #[test]
     fn equal_attributes_in_different_requests_are_one_series() {
-        let views = super::super::planner_views::parse(Q01).unwrap();
+        let views = super::super::views_file::parse(Q01).unwrap();
         let mut executor = ViewExecutor::new(&views).unwrap();
         let resource: Attributes<'_> = &[("service.name", "j0")];
         let ab: Attributes<'_> = &[("region", "r0"), ("label_0", "l0")];
@@ -2291,7 +2291,7 @@ mod tests {
     /// quotes too.
     #[test]
     fn different_attributes_never_share_a_series() {
-        let views = super::super::planner_views::parse(Q01).unwrap();
+        let views = super::super::views_file::parse(Q01).unwrap();
         let mut executor = ViewExecutor::new(&views).unwrap();
         let none: Attributes<'_> = &[];
         let sets: [(Attributes<'_>, Attributes<'_>); 11] = [
@@ -2331,7 +2331,7 @@ mod tests {
     /// by another series is not found under the old identity.
     #[test]
     fn evicted_identities_are_forgotten() {
-        let views = super::super::planner_views::parse(Q01).unwrap();
+        let views = super::super::views_file::parse(Q01).unwrap();
         let mut executor = ViewExecutor::new(&views).unwrap();
         let none: Attributes<'_> = &[];
         let l0: Attributes<'_> = &[("label_0", "l0")];
@@ -2356,7 +2356,7 @@ mod tests {
     /// Other metrics, and points that are not float samples, are ignored.
     #[test]
     fn points_no_view_reads_are_ignored() {
-        let views = super::super::planner_views::parse(Q01).unwrap();
+        let views = super::super::views_file::parse(Q01).unwrap();
         let mut executor = ViewExecutor::new(&views).unwrap();
         let mut other = sample(0, T, 1.0);
         other.metric = "other".into();
@@ -2417,7 +2417,7 @@ mod tests {
         file["outputs"] = serde_json::json!([1, 2, 3, 5]);
         let file = file.to_string();
 
-        let views = super::super::planner_views::parse(&file).expect("four views load");
+        let views = super::super::views_file::parse(&file).expect("four views load");
         let executor = ViewExecutor::new(&views).unwrap();
         let groups = &executor.metrics["data"].groups;
         assert_eq!(groups.len(), 3, "5 s DDSketch, 5 s KLL, 10 s");
@@ -2476,7 +2476,7 @@ mod tests {
     /// The exact fixture's view nodes, by family: `Sum`, `Count`, `Min`,
     /// `Max` per series in 5 s windows over `data`.
     fn exact_nodes() -> [(ExactKind, u64); 4] {
-        let views = super::super::planner_views::parse(EXACT).expect("loads");
+        let views = super::super::views_file::parse(EXACT).expect("loads");
         [
             ExactKind::Sum,
             ExactKind::Count,
@@ -2703,7 +2703,7 @@ mod tests {
             .iter()
             .cloned()
             .partition(|obs| obs.timestamp_ms == T - 5_000 + 10);
-        let views = super::super::planner_views::parse(EXACT).unwrap();
+        let views = super::super::views_file::parse(EXACT).unwrap();
         let mut executor = ViewExecutor::new(&views).unwrap();
         let mut windows = Vec::new();
         for obs in &early {
@@ -2762,7 +2762,7 @@ mod tests {
     /// the increments add up to the window's state.
     #[test]
     fn exact_deltas_and_equal_late_states_carry_distinct_sequences() {
-        let views = super::super::planner_views::parse(EXACT).unwrap();
+        let views = super::super::views_file::parse(EXACT).unwrap();
         let mut executor = ViewExecutor::with_instance_id(&views, 9).unwrap();
         executor.observe(&sample(0, T - 4_000, 1.0));
         let full = states(executor.emit_open());

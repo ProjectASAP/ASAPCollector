@@ -5,7 +5,7 @@
 //! bytes from `asap_sketchlib` in `SummaryDpAttrs["sketch.envelope"]`; scalar
 //! estimates are Gauge number data points. [`processor`] registers the
 //! hand-configured `asap_sketches` processor; [`collector_views`],
-//! [`raw_forward`] and [`planner_views`] run an installed plan's collector
+//! [`raw_forward`] and [`views_file`] run an installed plan's collector
 //! views.
 
 mod schema;
@@ -25,7 +25,7 @@ pub mod collector_views;
 #[cfg(feature = "otap-engine")]
 pub mod hh_accuracy;
 #[cfg(feature = "otap-engine")]
-pub mod planner_views;
+pub mod views_file;
 #[cfg(feature = "otap-engine")]
 pub mod processor;
 #[cfg(feature = "otap-engine")]

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 pub struct CollectorViewsFile {
     /// The planner's `INSTALLABLE_PLAN_WIRE_VERSION` `dag` was written with.
-    pub planner_wire_version: u32,
+    pub installable_plan_wire_version: u32,
     /// `PhysicalASAPDAG::plan_id()` of the installed plan (not of `dag`).
     pub plan_id: String,
     /// Per metric a `Scan` of the plan reads: whether the backend still

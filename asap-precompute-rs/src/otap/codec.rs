@@ -1845,7 +1845,7 @@ impl DecodeMetric {
         let Some(parameters) = key.logical_properties.parameters() else {
             return Ok(SketchType::Exact);
         };
-        super::planner_views::sketch_type_spec_of(parameters)
+        super::views_file::sketch_type_spec_of(parameters)
             .map(|spec| spec.sketch_type)
             .ok_or_else(|| {
                 CodecError::Decode(format!(
@@ -2464,7 +2464,7 @@ mod tests {
 
     /// The q01 view's identity, as the loader reads it from the fixture.
     fn q01_view() -> Arc<ViewIdentity> {
-        let views = super::super::planner_views::parse(include_str!(
+        let views = super::super::views_file::parse(include_str!(
             "../../tests/fixtures/collector-views/q01/collector-views.json"
         ))
         .expect("q01 loads");
@@ -2562,7 +2562,7 @@ mod tests {
     /// θ) round-trips as `Exact` with its view-layout bytes and count.
     #[test]
     fn exact_view_state_round_trips_through_otap_arrow() {
-        let views = super::super::planner_views::parse(include_str!(
+        let views = super::super::views_file::parse(include_str!(
             "../../tests/fixtures/collector-views/exact/collector-views.json"
         ))
         .unwrap();
