@@ -349,17 +349,17 @@ OTAP structure, not the `sketch.*` carrier above:
 
 | Tier | Raw sample | Collector view state |
 |---|---|---|
-| Schema (Metric) | name, type, unit, description | name `<metric>.asap_view.<node_id>`, type Summary, the source metric's unit and description, `Metric.metadata`: `asap.plan_id` (string), `asap.node_id` (int), `asap.view_state_key` (the planner's `ViewStateKey`, JSON), `asap.producer_epoch` (the collector instance, a random u64 as decimal text) |
+| Schema (Metric) | name, type, unit, description | name `<metric>.asap_view.<node_id>`, type Summary, the source metric's unit and description, `Metric.metadata`: `asap.plan_id` (string), `asap.node_id` (int), `asap.view_state_key` (the planner's `ViewStateKey`, JSON), `asap.collector_instance_id` (the collector instance, a random u64 as decimal text) |
 | Dictionary | Resource, Scope and point attributes | the same, as received (no `sketch.*` Resource attributes, no `sketch.series_id`) |
 | Record | `time_unix_nano` + value | Summary point: window `(start_time_unix_nano, time_unix_nano]`, `count`, point attribute `sketch.envelope`: the state's ASAPv1 bytes behind its sequence frame (below) |
 
-The state sequence of one (view, series, window) is the records one collector instance (its producer
-epoch) sends for one (view, series, window): a full with sequence 0, then
+The state sequence of one (view, series, window) is the records one collector instance (its collector
+instance id) sends for one (view, series, window): a full with sequence 0, then
 deltas `n ≥ 1` on base `n − 1`, each the state of the samples folded since
 the previous record (an open-window emission with the processor's
 `open_window_emit_interval_ms`, the close, a correction). ASAPQuery-backend
 merges a delta only onto its exact base and drops duplicates by
-`(epoch, sequence)`; its `docs/design/collector-sketch-ingest.md` (section 8)
+`(collector instance id, sequence)`; its `docs/design/collector-sketch-ingest.md` (section 8)
 defines the receiver rules.
 
 The sequence and kind travel in a binary sequence frame in front of the
@@ -372,9 +372,9 @@ state's ASAPv1 bytes in `sketch.envelope` (`asap_collector_contract::StateSequen
 
 `0xA1` is the frame's marker (`0xA`) and version (1). A full adds 3 bytes
 (`A1 00 00`), a delta below sequence 128 adds 4. A reader refuses a bare
-ASAPv1 state under a metric with `asap.producer_epoch` (a collector from
+ASAPv1 state under a metric with `asap.collector_instance_id` (a collector from
 before the frame), another frame version, unknown flags, and a kind that
-disagrees with its sequence and base. The epoch stays metric metadata: it is
+disagrees with its sequence and base. The collector instance id stays metric metadata: it is
 the same for every point of the metric, so it is sent once per metric
 instead of once per state.
 
@@ -418,7 +418,7 @@ state (`otlp-body.pb`).
   closing the window, so a window may be emitted several times (open, at
   its close, in corrections), each emission holding the samples since the
   previous one. Per run group, window and series the executor numbers them
-  0, 1, 2, … within its producer epoch: 0 is a full, every later one a delta
+  0, 1, 2, … within its collector instance id: 0 is a full, every later one a delta
   on the one before. A DDSketch delta is exactly the new samples' bucket
   counts; a KLL delta is a KLL of the new samples, which merges within the
   sketch's rank error.

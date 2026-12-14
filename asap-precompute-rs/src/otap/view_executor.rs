@@ -78,8 +78,8 @@ type Row = (u32, u64, f64);
 
 /// The collector views of one installed plan, built on the executor.
 pub struct ViewExecutor {
-    /// This instance's producer epoch, stamped on every state.
-    epoch: u64,
+    /// This instance's collector instance id, stamped on every state.
+    instance_id: u64,
     compiled: CompiledPhysicalDAG,
     /// The views, by source metric name.
     metrics: HashMap<String, SourceMetric, ahash::RandomState>,
@@ -276,11 +276,11 @@ impl ViewExecutor {
     /// outputs by source metric and tumbling width. Fails on a view whose
     /// states the collector cannot encode.
     pub fn new(views: &PlannerViews) -> Result<Self, Error> {
-        Self::with_epoch(views, random_epoch())
+        Self::with_instance_id(views, random_instance_id())
     }
 
-    /// [`Self::new`] with producer epoch `epoch` (tests, and golden bytes).
-    pub fn with_epoch(views: &PlannerViews, epoch: u64) -> Result<Self, Error> {
+    /// [`Self::new`] with collector instance id `instance_id` (tests, and golden bytes).
+    pub fn with_instance_id(views: &PlannerViews, instance_id: u64) -> Result<Self, Error> {
         let roots: Vec<u64> = views.views.iter().map(|v| v.identity.node_id).collect();
         let compiled = compile(&views.dag, &[], &roots)?;
         let mut metrics: HashMap<String, SourceMetric, ahash::RandomState> = HashMap::default();
@@ -316,7 +316,7 @@ impl ViewExecutor {
             metric.groups[group].add(index, view, &views.dag, &compiled)?;
         }
         Ok(Self {
-            epoch,
+            instance_id,
             compiled,
             metrics,
             pool: LocalPool::new(),
@@ -514,7 +514,7 @@ impl ViewExecutor {
             let sequences = group.sequences.entry(*end).or_default();
             // One sequence per series of this run, shared by its views.
             let mut of_run: HashMap<u64, u64> = HashMap::new();
-            let epoch = self.epoch;
+            let instance_id = self.instance_id;
             let outcome = result
                 .borrow_mut()
                 .take()
@@ -526,7 +526,7 @@ impl ViewExecutor {
                 .and_then(|outputs| {
                     let mut states = Vec::new();
                     let mut state_sequence = |series: &Series| StateSequence {
-                        producer_epoch: epoch,
+                        collector_instance_id: instance_id,
                         sequence: *of_run
                             .entry(key_hash(&series.key))
                             .or_insert_with_key(|hash| {
@@ -1164,9 +1164,9 @@ fn key_hash(key: &str) -> u64 {
     hasher.finish()
 }
 
-/// A random producer epoch: the process's randomly keyed hasher over the
+/// A random collector instance id: the process's randomly keyed hasher over the
 /// wall clock and the process id.
-fn random_epoch() -> u64 {
+fn random_instance_id() -> u64 {
     use std::hash::BuildHasher;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1706,7 +1706,7 @@ mod tests {
     }
 
     /// `samples()` with window T's offset-10 samples held back as in
-    /// [`build_with_late`], through an executor of epoch 7 that also emits
+    /// [`build_with_late`], through an executor of instance id 7 that also emits
     /// its open windows after every third flush: every state, open-window
     /// emissions, closes and corrections alike, by (view, series, window),
     /// in emission order.
@@ -1715,7 +1715,7 @@ mod tests {
             .into_iter()
             .partition(|obs| obs.timestamp_ms == T - 5_000 + 10);
         let views = super::super::planner_views::parse(file).unwrap();
-        let mut executor = ViewExecutor::with_epoch(&views, 7).unwrap();
+        let mut executor = ViewExecutor::with_instance_id(&views, 7).unwrap();
         let mut all = Vec::new();
         for (i, chunk) in on_time.chunks(7).enumerate() {
             for obs in chunk {
@@ -1748,7 +1748,7 @@ mod tests {
                 .map(|s| {
                     let state_sequence =
                         s.state_sequence.expect("a view state has a state sequence");
-                    assert_eq!(state_sequence.producer_epoch, 7);
+                    assert_eq!(state_sequence.collector_instance_id, 7);
                     state_sequence.sequence
                 })
                 .collect();
@@ -1823,7 +1823,7 @@ mod tests {
     #[test]
     fn corrections_with_equal_bytes_have_distinct_sequences() {
         let views = super::super::planner_views::parse(Q01).unwrap();
-        let mut executor = ViewExecutor::with_epoch(&views, 3).unwrap();
+        let mut executor = ViewExecutor::with_instance_id(&views, 3).unwrap();
         executor.observe(&sample(0, T - 3_000, 1.0));
         executor.observe(&sample(0, T + 2_000, 1.0));
         let closed = states(executor.flush());
@@ -1831,7 +1831,7 @@ mod tests {
         assert_eq!(
             closed[0].state_sequence,
             Some(StateSequence {
-                producer_epoch: 3,
+                collector_instance_id: 3,
                 sequence: 0
             })
         );
@@ -1855,12 +1855,12 @@ mod tests {
         assert_eq!(state_sequences, [(1, Some(0)), (2, Some(1))]);
     }
 
-    /// A restarted collector (a new executor, so a new epoch) starts its own
+    /// A restarted collector (a new executor, so a new instance id) starts its own
     /// state sequence of a window the previous one already emitted: a full, 0.
     #[test]
-    fn a_restart_starts_each_window_with_a_full_of_a_new_epoch() {
+    fn a_restart_starts_each_window_with_a_full_of_a_new_instance_id() {
         let views = super::super::planner_views::parse(Q01).unwrap();
-        let mut before = ViewExecutor::with_epoch(&views, 1).unwrap();
+        let mut before = ViewExecutor::with_instance_id(&views, 1).unwrap();
         before.observe(&sample(0, T - 3_000, 1.0));
         let first = states(before.emit_open());
         assert_eq!(first[0].state_sequence.unwrap().sequence, 0);
@@ -1877,8 +1877,8 @@ mod tests {
         let restarted = states(after.drain());
         let state_sequence = restarted[0].state_sequence.unwrap();
         assert_ne!(
-            state_sequence.producer_epoch,
-            first[0].state_sequence.unwrap().producer_epoch
+            state_sequence.collector_instance_id,
+            first[0].state_sequence.unwrap().collector_instance_id
         );
         assert_eq!(state_sequence.sequence, 0);
         assert_eq!(restarted[0].window_end_ms, T);
@@ -1890,7 +1890,7 @@ mod tests {
     #[test]
     fn open_window_emission_keeps_the_window_open() {
         let views = super::super::planner_views::parse(Q01).unwrap();
-        let mut executor = ViewExecutor::with_epoch(&views, 5).unwrap();
+        let mut executor = ViewExecutor::with_instance_id(&views, 5).unwrap();
         executor.observe(&sample(0, T - 4_000, 1.0));
         let open = states(executor.emit_open());
         assert_eq!((open.len(), open[0].count), (1, 1));
@@ -2761,7 +2761,7 @@ mod tests {
     #[test]
     fn exact_deltas_and_equal_corrections_carry_distinct_sequences() {
         let views = super::super::planner_views::parse(EXACT).unwrap();
-        let mut executor = ViewExecutor::with_epoch(&views, 9).unwrap();
+        let mut executor = ViewExecutor::with_instance_id(&views, 9).unwrap();
         executor.observe(&sample(0, T - 4_000, 1.0));
         let full = states(executor.emit_open());
         executor.observe(&sample(0, T - 3_000, 2.0));
@@ -2785,7 +2785,7 @@ mod tests {
                         let state_sequence = s
                             .state_sequence
                             .expect("an exact state has a state sequence");
-                        assert_eq!(state_sequence.producer_epoch, 9);
+                        assert_eq!(state_sequence.collector_instance_id, 9);
                         (state_sequence.sequence, s.count, s.payload.clone())
                     })
                     .collect()

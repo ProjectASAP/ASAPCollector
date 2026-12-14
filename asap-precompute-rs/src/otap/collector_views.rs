@@ -18,10 +18,10 @@
 //! the committed window.
 //!
 //! Every state carries its place in its state sequence ([`asap_collector_contract::StateSequence`]):
-//! the processor's producer epoch, drawn at start, as the metric's
-//! `asap.producer_epoch` metadata, and the record's sequence number in the
+//! the processor's collector instance id, drawn at start, as the metric's
+//! `asap.collector_instance_id` metadata, and the record's sequence number in the
 //! sequence frame in front of its `sketch.envelope` bytes. A restarted collector has
-//! a new epoch, so its state sequences start again with a full.
+//! a new instance id, so its state sequences start again with a full.
 //!
 //! Per-view counters: [`ViewMetrics`].
 //!

@@ -78,7 +78,7 @@ use super::schema::{
     ATTR_WINDOW_END_MS, ATTR_WINDOW_START_MS, SERIES_SCOPE_NAME,
 };
 use asap_collector_contract::metadata::{
-    NODE_ID as META_NODE_ID, PLAN_ID as META_PLAN_ID, PRODUCER_EPOCH as META_PRODUCER_EPOCH,
+    NODE_ID as META_NODE_ID, PLAN_ID as META_PLAN_ID, COLLECTOR_INSTANCE_ID as META_COLLECTOR_INSTANCE_ID,
     VIEW_STATE_KEY as META_VIEW_STATE_KEY,
 };
 use asap_collector_contract::StateSequence;
@@ -228,8 +228,8 @@ fn same_view_scope(left: &SketchEnvelope, right: &SketchEnvelope) -> bool {
 
 fn same_view_metric(left: &SketchEnvelope, right: &SketchEnvelope) -> bool {
     left.view == right.view
-        && left.state_sequence.map(|l| l.producer_epoch)
-            == right.state_sequence.map(|l| l.producer_epoch)
+        && left.state_sequence.map(|l| l.collector_instance_id)
+            == right.state_sequence.map(|l| l.collector_instance_id)
         && left.metric_name == right.metric_name
         && left.source.unit == right.source.unit
         && left.source.description == right.source.description
@@ -249,8 +249,8 @@ fn same_view_metric(left: &SketchEnvelope, right: &SketchEnvelope) -> bool {
 struct AsapMetricsView<'a> {
     envelopes: &'a [SketchEnvelope],
     resources: Vec<AsapResourceGroup>,
-    /// Each producer epoch's `asap.producer_epoch` text.
-    epochs: HashMap<u64, String>,
+    /// Each collector instance id's `asap.collector_instance_id` text.
+    instance_ids: HashMap<u64, String>,
     /// Per row, a collector view state's `sketch.envelope` bytes: its
     /// ASAPv1 bytes behind its sequence frame ([`StateSequence::frame`]); empty for
     /// a row with no state sequence.
@@ -318,13 +318,13 @@ impl<'a> AsapMetricsView<'a> {
                 });
             metrics[metric_pos].push(row);
         }
-        let epochs = envelopes
+        let instance_ids = envelopes
             .iter()
             .filter_map(|env| env.state_sequence)
             .map(|state_sequence| {
                 (
-                    state_sequence.producer_epoch,
-                    state_sequence.producer_epoch.to_string(),
+                    state_sequence.collector_instance_id,
+                    state_sequence.collector_instance_id.to_string(),
                 )
             })
             .collect();
@@ -340,7 +340,7 @@ impl<'a> AsapMetricsView<'a> {
         Self {
             envelopes,
             resources,
-            epochs,
+            instance_ids,
             framed,
         }
     }
@@ -532,16 +532,16 @@ impl<'v, 'a> MetricView for AsapMetricView<'v, 'a> {
     }
 
     /// A collector view's identity (`asap.plan_id`, `asap.node_id`,
-    /// `asap.view_state_key`) and producer epoch (`asap.producer_epoch`, when
+    /// `asap.view_state_key`) and collector instance id (`asap.collector_instance_id`, when
     /// its states have a state sequence); none for a hand-configured sketch.
     fn metadata(&self) -> Self::AttributeIter<'_> {
         let row = &self.view.envelopes[self.rows[0]];
         let Some(view) = &row.view else {
             return Vec::new().into_iter();
         };
-        let epoch = row.state_sequence.map(|state_sequence| AsapAttribute {
-            key: META_PRODUCER_EPOCH,
-            value: AsapAnyValue::Str(&self.view.epochs[&state_sequence.producer_epoch]),
+        let instance_id = row.state_sequence.map(|state_sequence| AsapAttribute {
+            key: META_COLLECTOR_INSTANCE_ID,
+            value: AsapAnyValue::Str(&self.view.instance_ids[&state_sequence.collector_instance_id]),
         });
         vec![
             AsapAttribute {
@@ -558,7 +558,7 @@ impl<'v, 'a> MetricView for AsapMetricView<'v, 'a> {
             },
         ]
         .into_iter()
-        .chain(epoch)
+        .chain(instance_id)
         .collect::<Vec<_>>()
         .into_iter()
     }
@@ -1707,7 +1707,7 @@ fn decode_view<V: MetricsView, S: PointSink>(view: &V, sink: S) -> Result<usize,
                 };
                 let name = DecodeMetric {
                     view: view_identity(&metric, &name)?,
-                    producer_epoch: producer_epoch(&metric, &name)?,
+                    collector_instance_id: collector_instance_id(&metric, &name)?,
                     source: Arc::new(SourceDescriptor {
                         unit: String::from_utf8_lossy(metric.unit()).into_owned(),
                         description: String::from_utf8_lossy(metric.description()).into_owned(),
@@ -1826,8 +1826,8 @@ struct DecodeSchema {
 struct DecodeMetric {
     name: String,
     view: Option<Arc<ViewIdentity>>,
-    /// `asap.producer_epoch` of a collector view's states, when present.
-    producer_epoch: Option<u64>,
+    /// `asap.collector_instance_id` of a collector view's states, when present.
+    collector_instance_id: Option<u64>,
     source: Arc<SourceDescriptor>,
 }
 
@@ -1902,10 +1902,10 @@ fn view_identity<M: MetricView>(
     }
 }
 
-/// A Metric's `asap.producer_epoch` metadata (decimal text), if any.
-fn producer_epoch<M: MetricView>(metric: &M, name: &str) -> Result<Option<u64>, CodecError> {
+/// A Metric's `asap.collector_instance_id` metadata (decimal text), if any.
+fn collector_instance_id<M: MetricView>(metric: &M, name: &str) -> Result<Option<u64>, CodecError> {
     for attr in metric.metadata() {
-        if attr.key() != META_PRODUCER_EPOCH.as_bytes() {
+        if attr.key() != META_COLLECTOR_INSTANCE_ID.as_bytes() {
             continue;
         }
         let text = attr.value().and_then(|v| {
@@ -1914,34 +1914,34 @@ fn producer_epoch<M: MetricView>(metric: &M, name: &str) -> Result<Option<u64>, 
         });
         return text.and_then(|t| t.parse().ok()).map(Some).ok_or_else(|| {
             CodecError::Decode(format!(
-                "metric {name}: {META_PRODUCER_EPOCH} is not a u64 as decimal text"
+                "metric {name}: {META_COLLECTOR_INSTANCE_ID} is not a u64 as decimal text"
             ))
         });
     }
     Ok(None)
 }
 
-/// A state's place in its state sequence and its ASAPv1 bytes from its metric's epoch and its
-/// `sketch.envelope` bytes: with an epoch, the bytes are a sequence frame
+/// A state's place in its state sequence and its ASAPv1 bytes from its metric's collector instance id and its
+/// `sketch.envelope` bytes: with an instance id, the bytes are a sequence frame
 /// ([`StateSequence::unframe`]); without one, bare ASAPv1 bytes with no state sequence.
-/// An error when the frame is bad, or when there is an epoch and no frame
-/// or a frame and no epoch.
+/// An error when the frame is bad, or when there is an instance id and no frame
+/// or a frame and no instance id.
 fn decode_state_sequence(
-    epoch: Option<u64>,
+    instance_id: Option<u64>,
     envelope: Vec<u8>,
 ) -> Result<(Option<StateSequence>, Vec<u8>), CodecError> {
     let framed = envelope.first().is_some_and(|&b| b >> 4 == 0xA);
-    match epoch {
+    match instance_id {
         None if framed => Err(CodecError::Decode(format!(
-            "a state in a sequence frame under a metric without {META_PRODUCER_EPOCH}"
+            "a state in a sequence frame under a metric without {META_COLLECTOR_INSTANCE_ID}"
         ))),
         None => Ok((None, envelope)),
-        Some(producer_epoch) => {
+        Some(collector_instance_id) => {
             let (sequence, asapv1) = StateSequence::unframe(&envelope)
                 .map_err(|e| CodecError::Decode(format!("sketch.envelope: {e}")))?;
             Ok((
                 Some(StateSequence {
-                    producer_epoch,
+                    collector_instance_id,
                     sequence,
                 }),
                 asapv1.to_vec(),
@@ -1992,7 +1992,7 @@ impl<S: PointSink> DecodeAccumulator<S> {
                 CodecError::Decode("summary sketch is missing sketch.envelope".into())
             })?;
         let (state_sequence, payload) =
-            decode_state_sequence(metric.producer_epoch, envelope_bytes)?;
+            decode_state_sequence(metric.collector_instance_id, envelope_bytes)?;
         let sketch_type = metric.sketch_type(inherited_schema)?;
         validate_self_describing_payload(sketch_type, &payload).map_err(CodecError::Decode)?;
         let timestamp_ms = dp.time_unix_nano() / 1_000_000;
@@ -2504,14 +2504,14 @@ mod tests {
             aggregation_temporality: 1,
             value: 0.0,
             state_sequence: Some(StateSequence {
-                producer_epoch: Q01_EPOCH,
+                collector_instance_id: Q01_INSTANCE_ID,
                 sequence: 0,
             }),
         }
     }
 
-    /// The producer epoch of [`q01_state`] (and of the q01 wire fixture).
-    const Q01_EPOCH: u64 = 9_241_337_045_811_906_213;
+    /// The collector instance id of [`q01_state`] (and of the q01 wire fixture).
+    const Q01_INSTANCE_ID: u64 = 9_241_337_045_811_906_213;
 
     /// `pdata` as the OTLP `ExportMetricsServiceRequest` an OTLP exporter sends.
     fn otlp_request(
@@ -2665,7 +2665,7 @@ mod tests {
                 ("asap.plan_id", view.plan_id.as_str()),
                 ("asap.node_id", "1"),
                 ("asap.view_state_key", Q01_KEY),
-                ("asap.producer_epoch", &Q01_EPOCH.to_string()),
+                ("asap.collector_instance_id", &Q01_INSTANCE_ID.to_string()),
             ])
         );
         let Some(Data::Summary(summary)) = &metric.data else {
@@ -2717,25 +2717,25 @@ mod tests {
     }
 
     /// A delta's frame carries its sequence and base, and decodes back to its
-    /// state sequence; states of two epochs are two Metric entries (one epoch each).
+    /// state sequence; states of two collector instances are two Metric entries (one instance id each).
     #[test]
     fn a_delta_round_trips_and_epochs_are_separate_metrics() {
         let full = q01_state(1_767_225_600_000);
         let mut delta = full.clone();
         delta.state_sequence = Some(StateSequence {
-            producer_epoch: Q01_EPOCH,
+            collector_instance_id: Q01_INSTANCE_ID,
             sequence: 3,
         });
         let mut other_epoch = full.clone();
         other_epoch.state_sequence = Some(StateSequence {
-            producer_epoch: 1,
+            collector_instance_id: 1,
             sequence: 0,
         });
         let pdata = encode_envelopes_to_pdata(&[full.clone(), delta.clone(), other_epoch.clone()])
             .expect("encode");
         let (_, data) = otlp_request(pdata.clone());
         let metrics = &data.resource_metrics[0].scope_metrics[0].metrics;
-        assert_eq!(metrics.len(), 2, "one metric per epoch");
+        assert_eq!(metrics.len(), 2, "one metric per collector instance id");
         let decoded = decode_pdata_to_observations(pdata).expect("decode");
         let state_sequences: Vec<_> = decoded
             .observations
@@ -2753,8 +2753,8 @@ mod tests {
     }
 
     /// A state whose sequence frame is bad (a kind that does not match its
-    /// sequence and base), a bare ASAPv1 state under a metric with a producer
-    /// epoch (a collector from before the frame), and a framed state under a
+    /// sequence and base), a bare ASAPv1 state under a metric with a collector
+    /// instance id (a collector from before the frame), and a framed state under a
     /// metric without one are refused.
     #[test]
     fn a_bad_or_missing_sequence_frame_is_refused_on_decode() {
@@ -2793,8 +2793,8 @@ mod tests {
         assert!(error.contains("base"), "{error}");
         let error = refused(&|metric| set_envelope(metric, state.payload.clone()));
         assert!(error.contains("without a sequence frame"), "{error}");
-        let error = refused(&|metric| metric.metadata.retain(|kv| kv.key != "asap.producer_epoch"));
-        assert!(error.contains("asap.producer_epoch"), "{error}");
+        let error = refused(&|metric| metric.metadata.retain(|kv| kv.key != "asap.collector_instance_id"));
+        assert!(error.contains("asap.collector_instance_id"), "{error}");
     }
 
     /// Two views over one source metric are two Metric entries, each with its
