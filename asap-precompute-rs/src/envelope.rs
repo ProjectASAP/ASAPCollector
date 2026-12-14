@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use asap_collector_contract::Lineage;
+use asap_collector_contract::StateSequence;
 
 use crate::observation::{KeyValue, SourceDescriptor};
 
@@ -158,9 +158,10 @@ pub struct SketchEnvelope {
     /// Encode writes it to the `value` column.
     #[serde(default)]
     pub value: f64,
-    /// A collector view state's lineage; `None` outside `planner_views`.
+    /// A collector view state's place in its state sequence; `None` outside
+    /// `planner_views`.
     #[serde(default)]
-    pub lineage: Option<Lineage>,
+    pub state_sequence: Option<StateSequence>,
 }
 
 #[cfg(test)]
@@ -191,7 +192,7 @@ mod tests {
             count: 100,
             aggregation_temporality: 1,
             value: 88.0,
-            lineage: Some(Lineage {
+            state_sequence: Some(StateSequence {
                 producer_epoch: 9,
                 sequence: 2,
             }),

@@ -351,9 +351,9 @@ OTAP structure, not the `sketch.*` carrier above:
 |---|---|---|
 | Schema (Metric) | name, type, unit, description | name `<metric>.asap_view.<node_id>`, type Summary, the source metric's unit and description, `Metric.metadata`: `asap.plan_id` (string), `asap.node_id` (int), `asap.view_state_key` (the planner's `ViewStateKey`, JSON), `asap.producer_epoch` (the collector instance, a random u64 as decimal text) |
 | Dictionary | Resource, Scope and point attributes | the same, as received (no `sketch.*` Resource attributes, no `sketch.series_id`) |
-| Record | `time_unix_nano` + value | Summary point: window `(start_time_unix_nano, time_unix_nano]`, `count`, point attribute `sketch.envelope`: the state's ASAPv1 bytes behind its lineage frame (below) |
+| Record | `time_unix_nano` + value | Summary point: window `(start_time_unix_nano, time_unix_nano]`, `count`, point attribute `sketch.envelope`: the state's ASAPv1 bytes behind its sequence frame (below) |
 
-A view state's lineage is the records one collector instance (its producer
+The state sequence of one (view, series, window) is the records one collector instance (its producer
 epoch) sends for one (view, series, window): a full with sequence 0, then
 deltas `n ≥ 1` on base `n − 1`, each the state of the samples folded since
 the previous record (an open-window emission with the processor's
@@ -362,8 +362,8 @@ merges a delta only onto its exact base and drops duplicates by
 `(epoch, sequence)`; its `docs/design/collector-sketch-ingest.md` (section 8)
 defines the receiver rules.
 
-The sequence and kind travel in a binary lineage frame in front of the
-state's ASAPv1 bytes in `sketch.envelope` (`asap_collector_contract::Lineage::frame`):
+The sequence and kind travel in a binary sequence frame in front of the
+state's ASAPv1 bytes in `sketch.envelope` (`asap_collector_contract::StateSequence::frame`):
 
 ```text
 [ 0xA1 | flags:u8 (bit 0: delta) | sequence:uleb128

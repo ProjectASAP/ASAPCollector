@@ -21,16 +21,16 @@
 //! timer) each open window's samples since its last emission are also sent,
 //! so ASAPQuery-backend answers the open window with a fresh partial state.
 //!
-//! Every state carries its lineage (ASAPQuery-backend's
+//! Every state carries its place in its state sequence (ASAPQuery-backend's
 //! `docs/design/collector-sketch-ingest.md`, section 8): the processor's
 //! producer epoch, drawn at start, as the metric's `asap.producer_epoch`
-//! metadata, and the record's sequence and kind in the lineage frame in
-//! front of its `sketch.envelope` bytes ([`asap_collector_contract::Lineage::frame`]).
+//! metadata, and the record's sequence and kind in the sequence frame in
+//! front of its `sketch.envelope` bytes ([`asap_collector_contract::StateSequence::frame`]).
 //! A window's first emission for a series is a full
 //! (sequence 0); every later one (an open-window emission, the close, a
 //! correction) is a delta on the one before: the state of the samples since,
 //! which the backend merges. A restarted collector has a new epoch, so its
-//! lineages start again with a full.
+//! state sequences start again with a full.
 //!
 //! Per view (registration attribute `view`, its output metric) it reports
 //! the counters of metric set `processor.collector_views`: samples folded
@@ -135,7 +135,7 @@ struct ViewMetrics {
     /// Correction states (a closed window's late samples) sent downstream.
     #[metric(name = "states.correction", unit = "{state}")]
     states_correction: Counter<u64>,
-    /// States sent as deltas (sequence ≥ 1 of their lineage): open-window
+    /// States sent as deltas (number ≥ 1 in their state sequence): open-window
     /// emissions after the first, closes after one, and corrections.
     #[metric(name = "states.delta", unit = "{state}")]
     states_delta: Counter<u64>,
@@ -187,7 +187,7 @@ impl CollectorViews {
                         } else {
                             self.metrics[i].states_correction.inc();
                         }
-                        if state.lineage.is_some_and(|l| l.sequence > 0) {
+                        if state.state_sequence.is_some_and(|l| l.sequence > 0) {
                             self.metrics[i].states_delta.inc();
                         }
                     }

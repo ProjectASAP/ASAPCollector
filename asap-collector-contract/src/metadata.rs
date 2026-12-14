@@ -11,9 +11,9 @@ pub const NODE_ID: &str = "asap.node_id";
 pub const VIEW_STATE_KEY: &str = "asap.view_state_key";
 /// Metric metadata: the producer epoch, the sending collector instance's
 /// random start id, as decimal text (string). The rest of a state's
-/// lineage is in the frame around its bytes ([`crate::Lineage::frame`]).
+/// state sequence is in the frame around its bytes ([`crate::StateSequence::frame`]).
 pub const PRODUCER_EPOCH: &str = "asap.producer_epoch";
-/// Data point attribute: the state's bytes behind its lineage frame.
+/// Data point attribute: the state's bytes behind its sequence frame.
 pub const ENVELOPE_ATTRIBUTE: &str = "sketch.envelope";
 /// A view's metric is named `<source metric>.asap_view.<node id>`
 /// ([`view_metric_name`]); names containing it are reserved.
