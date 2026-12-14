@@ -85,23 +85,16 @@ pub struct WindowMerger {
     messages: BTreeMap<u64, usize>,
 }
 
-fn series_key(e: &SketchEnvelope) -> String {
-    let mut labels: Vec<_> = e.labels.iter().map(|kv| (&kv.key, &kv.value)).collect();
-    labels.sort();
-    let mut resource: Vec<_> = e
-        .resource_labels
-        .iter()
-        .map(|kv| (&kv.key, &kv.value))
-        .collect();
-    resource.sort();
+/// Which pending sketch of its window `e` merges into: its metric, sketch
+/// type, view, window start and series ([`crate::matchers::series_key`]).
+fn merge_key(e: &SketchEnvelope) -> String {
     format!(
-        "{}|{}|{:?}|{}|{:?}|{:?}",
+        "{}|{}|{:?}|{}|{}",
         e.metric_name,
         e.sketch_type.name(),
         e.view,
         e.window_start_ms,
-        resource,
-        labels
+        crate::matchers::series_key(&e.resource_labels, &e.labels, &[])
     )
 }
 
@@ -114,7 +107,7 @@ impl WindowMerger {
         }
         let _ = self.arrived.insert(envelope.window_end_ms, now_ms());
         let window = self.windows.entry(envelope.window_end_ms).or_default();
-        match window.entry(series_key(&envelope)) {
+        match window.entry(merge_key(&envelope)) {
             std::collections::btree_map::Entry::Occupied(mut slot) => {
                 let pending = slot.get_mut();
                 pending.sketch.merge_snapshot(&envelope.payload)?;

@@ -16,6 +16,7 @@
 //!   config: {planner_views: /etc/asap/collector-views.json}
 //! ```
 
+use asap_collector_contract::state_sequence::push_uleb128;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -64,7 +65,7 @@ pub struct RawForwardConfig {
 }
 
 /// What [`filter`] does with one message.
-pub enum Filtered {
+pub(crate) enum Filtered {
     /// Forward this message: as received, or without the dropped metrics.
     Forward(OtapPdata),
     /// Every metric was dropped: acknowledge this message upstream.
@@ -86,7 +87,7 @@ pub enum Filtered {
 /// It works on the OTLP bytes without decoding them: the bytes of every
 /// kept field are copied as received, and only the messages holding a
 /// dropped metric get a new length.
-pub fn filter(pdata: OtapPdata, views: &PlannerViews) -> (Filtered, usize) {
+pub(crate) fn filter(pdata: OtapPdata, views: &PlannerViews) -> (Filtered, usize) {
     if !views.backend_reads_raw.values().any(|reads| !reads) {
         return (Filtered::Forward(pdata), 0);
     }
@@ -191,8 +192,8 @@ fn copy_message(
         if dropped == 0 {
             out.extend_from_slice(field.whole);
         } else {
-            write_varint(out, child << 3 | wire_types::LEN);
-            write_varint(out, scratch.len() as u64);
+            push_uleb128(out, child << 3 | wire_types::LEN);
+            push_uleb128(out, scratch.len() as u64);
             out.extend_from_slice(&scratch);
         }
     }
@@ -256,14 +257,6 @@ fn fields(buf: &[u8]) -> impl Iterator<Item = Result<Field<'_>, String>> {
             }
         })
     })
-}
-
-fn write_varint(out: &mut Vec<u8>, mut value: u64) {
-    while value >= 0x80 {
-        out.push(value as u8 | 0x80);
-        value >>= 7;
-    }
-    out.push(value as u8);
 }
 
 /// What the raw forward dropped.

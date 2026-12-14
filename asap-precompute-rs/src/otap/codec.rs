@@ -16,14 +16,12 @@
 //! retained by OTAP's transport producer; resource and scope parent rows are
 //! still present in each independently valid `OtapPdata` message.
 //!
-//! # Provenance / verification status
-//!
-//! Written against, and build/lint/test-verified against, upstream
-//! `open-telemetry/otel-arrow` commit
-//! `3e85c3460361446ebfce99e9f35fffd2dd5ab740` (2026-08-24) via a plain
-//! git dependency (see `Cargo.toml`'s `otap-engine` feature) — no
-//! manual staging into a local checkout required, unlike the
-//! `otap-patch/` overlay this module replaced.
+//! Two encodings: hand-configured sketches (one Resource per SCHEMA, Scope
+//! `asap.series` per series) and collector-view states (received
+//! Resource/Scope/attributes, view identity in Metric metadata, sequence
+//! frame in `sketch.envelope`); see `docs/data_model.md`. On decode,
+//! [`decode_each_scalar`] reads the scalar points of an OTLP request in
+//! place, for the collector views.
 //!
 //! # Scope
 //!
@@ -72,6 +70,7 @@ use otel_arrow_dfe_pdata_views::views::resource::ResourceView;
 
 use crate::config::{sketch_size_string, SketchParams};
 use crate::envelope::{SketchEnvelope, SketchType, ViewIdentity};
+use crate::matchers::{attributes_key, series_key};
 use crate::observation::{KeyValue, Observation, ObservationValue, SourceDescriptor};
 
 use super::schema::{
@@ -123,7 +122,8 @@ pub fn encode_envelopes_to_pdata(envelopes: &[SketchEnvelope]) -> Result<OtapPda
 /// the Resource, Scope and point attributes they arrived with.
 pub struct OtapSketchEncoder {
     next_series_id: u32,
-    series_ids: HashMap<String, u32>,
+    /// By (metric name, [`series_key`] of its resource and point labels).
+    series_ids: HashMap<(String, String), u32>,
     sketch_params: Option<SketchParams>,
 }
 
@@ -170,9 +170,10 @@ impl OtapSketchEncoder {
     }
 
     fn series_id_for(&mut self, env: &SketchEnvelope) -> u32 {
-        let mut key = format!("{}:{}:", env.metric_name.len(), env.metric_name);
-        append_labels_to_key(&mut key, &env.resource_labels);
-        append_labels_to_key(&mut key, &env.labels);
+        let key = (
+            env.metric_name.clone(),
+            series_key(&env.resource_labels, &env.labels, &[]),
+        );
         if let Some(series_id) = self.series_ids.get(&key) {
             return *series_id;
         }
@@ -201,20 +202,6 @@ fn validate_self_describing_payload(sketch_type: SketchType, payload: &[u8]) -> 
     decoded.map_err(|error| format!("invalid {} sketch.envelope: {error}", sketch_type.name()))
 }
 
-fn append_labels_to_key(key: &mut String, labels: &[KeyValue]) {
-    let mut labels = labels.iter().collect::<Vec<_>>();
-    labels.sort_by(|a, b| a.key.cmp(&b.key).then(a.value.cmp(&b.value)));
-    for label in labels {
-        key.push_str(&format!(
-            "{}:{}{}:{}",
-            label.key.len(),
-            label.key,
-            label.value.len(),
-            label.value
-        ));
-    }
-}
-
 /// Whether two envelopes go under one Resource: a collector view's states
 /// share a Resource with equal attributes; a hand-configured sketch's also
 /// need equal SCHEMA attributes.
@@ -227,11 +214,7 @@ fn same_resource(left: &SketchEnvelope, right: &SketchEnvelope) -> bool {
     {
         return false;
     }
-    let mut left_key = String::new();
-    let mut right_key = String::new();
-    append_labels_to_key(&mut left_key, &left.resource_labels);
-    append_labels_to_key(&mut right_key, &right.resource_labels);
-    left_key == right_key
+    attributes_key(&left.resource_labels, &[]) == attributes_key(&right.resource_labels, &[])
 }
 
 /// Whether two collector-view states go under one Scope and one Metric: the
