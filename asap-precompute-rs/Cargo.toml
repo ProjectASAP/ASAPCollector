@@ -59,8 +59,9 @@ libc = { version = "0.2", optional = true }
 tokio = { version = "1", features = ["sync", "rt", "time", "net"], optional = true }
 # ASAPPlanner's shared types only (no planner, executor or solver), for the
 # capabilities the collector prints in the planner's vocabulary
-# (`otap::capabilities`). Its asap_sketchlib is the rev pinned above.
-asap-types = { git = "https://github.com/ProjectASAP/ASAPPlanner", rev = "a569a23a5a303c0fb1c165a863e3dc4dd92a15e3", package = "asap-types", optional = true }
+# (`otap::capabilities`); `asap-collector-contract` builds it anyway. Its
+# asap_sketchlib is the rev pinned above.
+asap-types = { git = "https://github.com/ProjectASAP/ASAPPlanner", rev = "a569a23a5a303c0fb1c165a863e3dc4dd92a15e3", package = "asap-types" }
 # ASAPPlanner's executor at the same revision, which builds the collector
 # views' states (`otap::view_executor`). It adds no crate beyond those above:
 # its Arrow is the 58.x the OTAP crates resolve, its asap_sketchlib the rev
@@ -106,7 +107,6 @@ otap-engine = [
     "dep:serde_json",
     "dep:libc",
     "dep:tokio",
-    "dep:asap-types",
     "dep:asap-executor",
     "dep:futures",
     "dep:ahash",

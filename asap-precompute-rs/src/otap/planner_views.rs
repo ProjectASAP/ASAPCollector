@@ -1,29 +1,9 @@
-//! The collector views of an installed ASAPPlanner plan, loaded from the
-//! control plane's `collector-views.json` (`planner_views: <path>` in the
-//! `collector_views` and `raw_forward` configs).
-//!
-//! The file holds the plan's collector sub-DAG in the planner's own serde:
-//!
-//! ```json
-//! {"planner_wire_version": 16, "plan_id": "<PhysicalASAPDAG::plan_id() of the installed plan>",
-//!  "backend_reads_raw": {"data": false},
-//!  "outputs": [1], "dag": <PhysicalASAPDAG>}
-//! ```
-//!
-//! [`load`] refuses a file of another `planner_wire_version`, validates the
-//! sub-DAG with `PhysicalASAPDAG::materialized_views`, and checks every
-//! output against the collector's own capabilities
-//! ([`super::capabilities::collector_capabilities`], the table
-//! `--print-capabilities` prints), naming the node and the field that fails.
-//! v1 accepts each output as a leaf view: a `SummaryTumblingWindowChain`
-//! over a `Scan` of `TimeSeries { metric }`, with only label `Filter`s
-//! between them, and reads it into a [`CollectorView`] in the planner's
-//! terms: the summary family (a sketch, or an exact accumulator such as
-//! `Sum`), its `Scan`, the tumbling width and where its states go. θ (an
-//! out-of-range size is an error, never a default), an exact family the
-//! capabilities exclude, and the label predicates on the way are checked,
-//! not kept: ASAPPlanner's executor builds the states from the sub-DAG
-//! itself ([`super::view_executor`]).
+//! Loads the control plane's `collector-views.json`
+//! ([`asap_collector_contract::CollectorViewsFile`], the collector sub-DAG
+//! of an installed plan in ASAPPlanner's serde) and checks it against
+//! [`super::capabilities::collector_capabilities`], naming the node and
+//! field that fails. Each output must be a `SummaryTumblingWindowChain`
+//! reading a `TimeSeries` `Scan` through label `Filter`s only.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -392,11 +372,7 @@ fn sketch(
         })?;
     match entry.input {
         SummaryInputKind::Value => {
-            let sample_value = SummaryUpdate {
-                item: None,
-                weight: SummaryInputExpr::Column(ColumnRef::SampleValue),
-            };
-            if *input != sample_value {
+            if *input != sample_value() {
                 return Err(not_executable(
                     id,
                     "input",
@@ -404,9 +380,8 @@ fn sketch(
                 ));
             }
         }
-        // A per-series chain keyed by one of the series' own labels: the
-        // collector builds no such view in v1 (it encodes DDSketch and KLL
-        // states only).
+        // The view executor encodes value-input sketches only (DDSketch,
+        // KLL).
         SummaryInputKind::Label => {
             return Err(not_executable(
                 id,
@@ -480,11 +455,7 @@ fn exact(
     capabilities: &CollectorCapabilities,
 ) -> Result<(), PlannerViewsError> {
     let id = chain.id;
-    let sample_value = SummaryUpdate {
-        item: None,
-        weight: SummaryInputExpr::Column(ColumnRef::SampleValue),
-    };
-    if *input != sample_value {
+    if *input != sample_value() {
         return Err(not_executable(
             id,
             "input",
@@ -506,6 +477,14 @@ fn exact(
         ));
     }
     Ok(())
+}
+
+/// A summary update that folds each sample's value.
+fn sample_value() -> SummaryUpdate {
+    SummaryUpdate {
+        item: None,
+        weight: SummaryInputExpr::Column(ColumnRef::SampleValue),
+    }
 }
 
 /// The `SKETCH_TYPES` row θ `parameters` size: the one whose algorithm's
@@ -719,8 +698,7 @@ mod tests {
         assert_eq!(refused_field(&text), (1, "parameters".into()));
     }
 
-    /// A regular-expression-like or non-label predicate: only `=` / `!=` on a
-    /// label with a non-empty string.
+    /// An empty matcher value is refused.
     #[test]
     fn an_empty_matcher_value_is_refused() {
         let mut file: serde_json::Value = serde_json::from_str(Q01_LABELS).unwrap();
@@ -745,16 +723,6 @@ mod tests {
             parse(&text),
             Err(PlannerViewsError::InvalidDag(_))
         ));
-    }
-
-    /// ASAPQuery-backend writes no `commit_grace_ms` (it commits a window
-    /// when its states arrive): such a file loads.
-    #[test]
-    fn a_file_without_commit_grace_loads() {
-        let text = q01_with(|f| {
-            f.as_object_mut().unwrap().remove("commit_grace_ms");
-        });
-        assert_eq!(parse(&text).expect("loads").views.len(), 1);
     }
 
     /// ASAPQuery-backend's control plane copies the collector's

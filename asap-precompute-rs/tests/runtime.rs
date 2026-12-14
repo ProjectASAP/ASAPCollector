@@ -72,12 +72,12 @@ fn make_factory() -> Box<dyn Fn() -> Box<dyn Sketch> + Send + Sync> {
 //
 // Hardcoded golden values pin the series-key output.
 //
-// Format: "<aggID>|<resourceAttrs>|<dpAttrs>", each label set as
+// Format: "<resourceAttrs>|<dpAttrs>", each label set as
 // Prometheus' `Labels.String()` writes it.
 
 #[test]
 fn series_key_no_aggregate_by_full_set() {
-    // Fixture 1: aggID=42, resAttrs={service.name=web,host.name=node-1},
+    // Fixture 1: resAttrs={service.name=web,host.name=node-1},
     // dpAttrs={http.method=GET,http.status=200}, no aggregate_by.
     // Sorted keys: host.name<service.name, http.method<http.status.
     let res = vec![
@@ -88,10 +88,10 @@ fn series_key_no_aggregate_by_full_set() {
         KeyValue::new("http.method", "GET"),
         KeyValue::new("http.status", "200"),
     ];
-    let got = series_key(42, &res, &dp, &[]);
+    let got = series_key(&res, &dp, &[]);
     assert_eq!(
         got,
-        r#"42|{"host.name"="node-1", "service.name"="web"}|{"http.method"="GET", "http.status"="200"}"#
+        r#"{"host.name"="node-1", "service.name"="web"}|{"http.method"="GET", "http.status"="200"}"#
     );
 }
 
@@ -109,14 +109,13 @@ fn series_key_with_aggregate_by_filters_keys() {
         KeyValue::new("k8s.pod", "p-1"),
     ];
     let got = series_key(
-        7,
         &res,
         &dp,
         &["http.method".to_string(), "http.status".to_string()],
     );
     assert_eq!(
         got,
-        r#"7|{region="us-east", "service.name"="api"}|{"http.method"="POST", "http.status"="500"}"#
+        r#"{region="us-east", "service.name"="api"}|{"http.method"="POST", "http.status"="500"}"#
     );
 }
 
@@ -126,28 +125,27 @@ fn series_key_aggregate_by_with_missing_keys_skipped() {
     let res = vec![KeyValue::new("service.name", "ingest")];
     let dp = vec![KeyValue::new("a", "1"), KeyValue::new("c", "3")];
     let got = series_key(
-        1,
         &res,
         &dp,
         &["a".to_string(), "b".to_string(), "c".to_string()],
     );
-    assert_eq!(got, r#"1|{"service.name"="ingest"}|{a="1", c="3"}"#);
+    assert_eq!(got, r#"{"service.name"="ingest"}|{a="1", c="3"}"#);
 }
 
 #[test]
 fn series_key_empty_dp_attrs() {
     // Fixture 4.
     let res = vec![KeyValue::new("deployment.environment", "prod")];
-    let got = series_key(99, &res, &[], &[]);
-    assert_eq!(got, r#"99|{"deployment.environment"="prod"}|{}"#);
+    let got = series_key(&res, &[], &[]);
+    assert_eq!(got, r#"{"deployment.environment"="prod"}|{}"#);
 }
 
 #[test]
 fn series_key_empty_resource_attrs() {
     // Fixture 5.
     let dp = vec![KeyValue::new("x", "1"), KeyValue::new("y", "2")];
-    let got = series_key(3, &[], &dp, &[]);
-    assert_eq!(got, r#"3|{}|{x="1", y="2"}"#);
+    let got = series_key(&[], &dp, &[]);
+    assert_eq!(got, r#"{}|{x="1", y="2"}"#);
 }
 
 #[test]

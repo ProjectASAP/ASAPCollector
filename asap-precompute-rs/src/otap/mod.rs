@@ -4,7 +4,9 @@
 //! `OtapPdata`: sketch records are OTLP Summary data points carrying ASAPv1
 //! bytes from `asap_sketchlib` in `SummaryDpAttrs["sketch.envelope"]`; scalar
 //! estimates are Gauge number data points. [`processor`] registers the
-//! corresponding local OTAP dataflow processor.
+//! hand-configured `asap_sketches` processor; [`collector_views`],
+//! [`raw_forward`] and [`planner_views`] run an installed plan's collector
+//! views.
 
 mod schema;
 

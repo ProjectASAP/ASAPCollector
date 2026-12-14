@@ -1,7 +1,7 @@
 //! `urn:asap:processor:collector_views`: builds the states of an installed
 //! plan's collector views on ASAPPlanner's executor
 //! ([`super::view_executor`]) and sends them as OTLP metrics, each a Summary
-//! point with the ASAPv1 state in `sketch.envelope`, the series' Resource,
+//! point with the framed state in `sketch.envelope`, the series' Resource,
 //! Scope and attributes, and the view identity as metric metadata
 //! ([`super::codec`]).
 //!
@@ -17,26 +17,13 @@
 //! shutdown) as the window's own state is; ASAPQuery-backend merges it into
 //! the committed window.
 //!
-//! With `open_window_emit_interval_ms`, every interval (checked on the idle
-//! timer) each open window's samples since its last emission are also sent,
-//! so ASAPQuery-backend answers the open window with a fresh partial state.
+//! Every state carries its lineage ([`asap_collector_contract::Lineage`]):
+//! the processor's producer epoch, drawn at start, as the metric's
+//! `asap.producer_epoch` metadata, and the record's sequence in the lineage
+//! frame in front of its `sketch.envelope` bytes. A restarted collector has
+//! a new epoch, so its lineages start again with a full.
 //!
-//! Every state carries its lineage (ASAPQuery-backend's
-//! `docs/design/collector-sketch-ingest.md`, section 8): the processor's
-//! producer epoch, drawn at start, as the metric's `asap.producer_epoch`
-//! metadata, and the record's sequence and kind in the lineage frame in
-//! front of its `sketch.envelope` bytes ([`asap_collector_contract::Lineage::frame`]).
-//! A window's first emission for a series is a full
-//! (sequence 0); every later one (an open-window emission, the close, a
-//! correction) is a delta on the one before: the state of the samples since,
-//! which the backend merges. A restarted collector has a new epoch, so its
-//! lineages start again with a full.
-//!
-//! Per view (registration attribute `view`, its output metric) it reports
-//! the counters of metric set `processor.collector_views`: samples folded
-//! into the view's windows or corrections, samples dropped late beyond the
-//! view's retention and rejected (a value the sketch refuses), and window
-//! and correction states emitted, and states sent as deltas.
+//! Per-view counters: [`ViewMetrics`].
 //!
 //! ```yaml
 //! collector_views:
@@ -73,7 +60,7 @@ use serde::Deserialize;
 
 use super::codec::{decode_each_scalar, encode_envelopes_to_pdata};
 use super::planner_views::load;
-use super::processor::tumbling_idle_close_now_ms;
+use super::processor::{tumbling_idle_close_now_ms, MAX_TUMBLING_TIMER_PERIOD};
 use super::view_executor::{Closed, ViewCounts, ViewExecutor};
 
 /// Registered URN.
@@ -98,9 +85,6 @@ pub struct CollectorViewsConfig {
     #[serde(default)]
     pub promote_resource_attributes: Vec<String>,
 }
-
-/// The idle timer's period: a second, or the narrowest window if narrower.
-const MAX_TIMER_PERIOD: Duration = Duration::from_secs(1);
 
 /// The view a metric set counts for: its output metric, e.g.
 /// `data.asap_view.1`.
@@ -282,7 +266,7 @@ fn create(
         .iter()
         .map(|v| Duration::from_millis(v.tumbling_window_width_ms))
         .min()
-        .unwrap_or(MAX_TIMER_PERIOD);
+        .unwrap_or(MAX_TUMBLING_TIMER_PERIOD);
     let executor = ViewExecutor::new(&views)
         .map_err(|e| format!("planner_views: {e}"))?
         .promote_resource_attributes(config.promote_resource_attributes.clone());
@@ -308,7 +292,7 @@ fn create(
         executor,
         timer_period: open_window_emit_interval
             .map_or(narrowest, |interval| narrowest.min(interval))
-            .min(MAX_TIMER_PERIOD),
+            .min(MAX_TUMBLING_TIMER_PERIOD),
         timer_started: false,
         open_window_emit_interval,
         open_windows_emitted_at: std::time::Instant::now(),

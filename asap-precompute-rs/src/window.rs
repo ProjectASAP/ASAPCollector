@@ -105,6 +105,29 @@ pub fn window_end_ms(timestamp_ms: u64, size_ms: u64) -> u64 {
     timestamp_ms.div_ceil(size_ms) * size_ms
 }
 
+/// The idle timer's close mark at `now_ms`: every window ending before the
+/// window holding `now_ms` closes (a sample at `end` still belongs to its
+/// window). `size_ms` must be nonzero.
+pub fn idle_closed_through_ms(now_ms: u64, size_ms: u64) -> u64 {
+    window_end_ms(now_ms, size_ms).saturating_sub(size_ms)
+}
+
+/// Removes and returns the windows of `open` (keyed by end) that end at or
+/// before `closed_through_ms`.
+pub fn take_closed_windows<W>(
+    open: &mut BTreeMap<u64, W>,
+    closed_through_ms: u64,
+) -> BTreeMap<u64, W> {
+    if !open
+        .first_key_value()
+        .is_some_and(|(&end, _)| end <= closed_through_ms)
+    {
+        return BTreeMap::new();
+    }
+    let still_open = open.split_off(&closed_through_ms.saturating_add(1));
+    std::mem::replace(open, still_open)
+}
+
 impl WindowState {
     /// Constructs an empty window manager.
     pub fn new() -> Self {
@@ -166,8 +189,7 @@ impl WindowState {
     /// Closes every open window ending at or before `end_ms`.
     fn close_through(&mut self, end_ms: u64) {
         self.closed_through_ms = self.closed_through_ms.max(end_ms);
-        let still_open = self.open.split_off(&(end_ms.saturating_add(1)));
-        for (end_ms, window) in std::mem::replace(&mut self.open, still_open) {
+        for (end_ms, window) in take_closed_windows(&mut self.open, end_ms) {
             if window.series.is_empty() {
                 continue;
             }
@@ -338,7 +360,7 @@ impl WindowState {
             self.close_through(u64::MAX);
             self.closed_through_ms = closed_through_ms;
         } else {
-            self.close_through(window_end_ms(now_ms, size).saturating_sub(size));
+            self.close_through(idle_closed_through_ms(now_ms, size));
         }
         std::mem::take(&mut self.closed)
     }

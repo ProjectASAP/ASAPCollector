@@ -384,6 +384,45 @@ conversion writes it back as `Metric.metadata`. `tests/fixtures/collector-views/
 holds the q01 plan, its `collector-views.json` and the OTLP request body of one
 state (`otlp-body.pb`).
 
+### How the collector builds view states (`otap::view_executor`)
+
+- **Run groups.** Views of one source metric, tumbling width, retention and
+  value domain form a run group. Each open window `(end - width, end]` of a
+  group is one ASAPPlanner executor ingestion run over a stream `DataStore`;
+  every received batch of points becomes one Arrow batch per `Scan` schema,
+  sent to each open run it falls in. The executor re-applies the window
+  bounds and the views' label predicates.
+- **Series.** A metric's series is its Prometheus label set
+  (`asap_collector_contract::prometheus_labels`: `service.name` is `job`,
+  `http.method` is `http_method`, an empty attribute is no label, a resource
+  attribute is no label unless promoted). Points whose attributes give one
+  label set are one series, with one state per view and window and one
+  lineage. Each series is interned to a dense id, reused once every window
+  holding it has closed. `$promql_series_identity` carries the id as decimal
+  text (a collector view is a leaf chain, which only groups by it); label
+  columns read a missing label as `""`, as the executor's PromQL columns do.
+- **Closing.** Windows close as `asap_sketches` closes them
+  (`window::WindowState`): a sample closes every window of its group ending
+  before its own window starts, and the idle timer every window ending
+  before the window holding `now - grace`. A closed window's run seals its
+  states: a sketch as its ASAPv1 bytes, an exact `Sum`/`Count`/`Min`/`Max`
+  as `[1][kind]` (`asap_collector_contract::exact_state`) then the
+  executor's view-layout record (`StateColumn::view_bytes`).
+- **Late samples.** A sample of a closed window within the views'
+  retention (counted back from the group's newest window) goes to a
+  correction run of that window, closed at the next idle tick or drain and
+  encoded like the window's own state; beyond retention it is dropped. A
+  value a view's kernel refuses (NaN, ±Inf, a DDSketch magnitude outside its
+  range) is rejected. All three are counted per view.
+- **Lineages.** `emit_open` seals every open window's current run without
+  closing the window, so a window may be emitted several times (open, at
+  its close, in corrections), each emission holding the samples since the
+  previous one. Per run group, window and series the executor numbers them
+  0, 1, 2, … within its producer epoch: 0 is a full, every later one a delta
+  on the one before. A DDSketch delta is exactly the new samples' bucket
+  counts; a KLL delta is a KLL of the new samples, which merges within the
+  sketch's rank error.
+
 A hand-configured sketch's processor key `agg_id` no longer travels: its
 SCHEMA is the Resource's `sketch.type`, `sketch.schema_version` and
 `sketch.size`, and the `agg_id` columns above are the processor-side config key.

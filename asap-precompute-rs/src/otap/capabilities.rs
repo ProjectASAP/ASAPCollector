@@ -3,39 +3,23 @@
 //! `asap_collector_contract::capabilities`. A control plane reads it to
 //! decide which nodes of an installed plan run on the collector.
 //!
-//! Each capability is stated once:
+//! What the collector states, field by field:
 //!
-//! - `executor`: ASAPPlanner's `DeploymentCapabilities` with its own serde,
-//!   except that each `supported_summaries` entry is the planner's
-//!   `SupportedSummary` wrapped as `{"summary", "input", "parameters"}`. The
-//!   sketches are those a collector view builds: the rows of the
-//!   processor's dispatch table ([`SKETCH_TYPES`]) over the sample value
-//!   (DDSketch and KLL), with their input kind and parameter ranges. The
-//!   hand-configured `asap_sketches` processor builds more (HLL, Count
-//!   Sketch, Count-Min), but a view of one of those would make the
-//!   collector refuse the whole `collector-views.json`. It is read with the
-//!   planner's semantics in full: `supported_summaries` lists sketches only,
-//!   and every exact accumulator family is supported unless an exclusion
-//!   the fields expand into (`DeploymentCapabilities::exclusions`) rules it
-//!   out. The collector builds `Sum`, `Count`, `Min` and `Max` per series
-//!   and window over the sample value; `counter_semantics` (no reset
-//!   handling, no extrapolation) rules out the order-sensitive `Counter`
-//!   and `IRate` states ([`CollectorCapabilities::exclusion_of`]).
-//! - `exact_accumulators`: the exact accumulators a collector view builds
-//!   (`Sum`, `Count`, `Min`, `Max`), by `asap-types`' `ExactKind` names. A
-//!   control plane places an exact accumulator view on the collector only
-//!   if its kind is listed here.
-//! - `predicate_ops`: the label comparisons the runtime's matchers
-//!   ([`MatchOp`], `PrecomputeConfig::matchers`) evaluate, for every
-//!   operator that takes a predicate. The processor's own config sets no
-//!   matchers; the views a control plane assigns to the collector do.
-//! - `operators`: the planner `OperatorKind`s the collector runs, with only
-//!   their own limits.
+//! - `executor.supported_summaries`: the rows of the processor's dispatch
+//!   table ([`SKETCH_TYPES`]) over the sample value (DDSketch and KLL), the
+//!   sketches the view executor encodes. The rest of `executor` is read
+//!   with the planner's semantics: `counter_semantics` (no reset handling,
+//!   no extrapolation) rules out the order-sensitive exact `Counter` and
+//!   `IRate` ([`CollectorCapabilities::exclusion_of`]).
+//! - `exact_accumulators`: `Sum`, `Count`, `Min` and `Max`, per series and
+//!   window over the sample value.
+//! - `predicate_ops`: `Eq` and `Ne`, the label comparisons a collector
+//!   view's `Scan`/`Filter` predicates may use
+//!   (`planner_views::check_label_predicates` reads this list).
+//! - `operators`: `Scan` of `TimeSeries`, `Filter`, and a per-series
+//!   `SummaryTumblingWindowChain`.
 //! - `placement`: every sample of a series reaches one collector instance.
-//! - `window_close_delay_ms`: the longest time after a tumbling window's
-//!   end before the processor emits it.
-
-use std::time::Duration;
+//! - `window_close_delay_ms`: [`WINDOW_CLOSE_DELAY`].
 
 use asap_collector_contract::capabilities::{
     CollectorCapabilities, CollectorSummary, ExecutorCapabilities, OperatorCapability,
@@ -49,16 +33,8 @@ use asap_types::ir::scalar::CompareOpKind;
 use asap_types::summary_type::ExactKind;
 use serde::Serialize;
 
-use super::config::{PluginConfig, SKETCH_TYPES};
-use crate::matchers::MatchOp;
-
-/// The planner's comparison for one of the runtime's matchers.
-fn compare_op(op: MatchOp) -> CompareOpKind {
-    match op {
-        MatchOp::Equal => CompareOpKind::Eq,
-        MatchOp::NotEqual => CompareOpKind::Ne,
-    }
-}
+use super::config::SKETCH_TYPES;
+use super::processor::WINDOW_CLOSE_DELAY;
 
 /// The serde name of `value`'s enum variant, e.g. `TimeSeries` for
 /// `Source::TimeSeries { .. }`, so the printed names are the planner's.
@@ -68,17 +44,6 @@ pub(crate) fn variant_name<T: Serialize>(value: &T) -> String {
         serde_json::Value::Object(map) if map.len() == 1 => map.keys().next().unwrap().clone(),
         other => panic!("not an enum variant: {other}"),
     }
-}
-
-/// The longest time after a tumbling window's end before the processor
-/// emits it: the idle-close grace plus the longest tumbling-window timer
-/// period (a timer tick closes the windows of idle series).
-fn window_close_delay() -> Duration {
-    let longest_window = PluginConfig {
-        window_size: Duration::MAX,
-        ..Default::default()
-    };
-    super::processor::IDLE_CLOSE_GRACE + super::processor::timer_period(&longest_window)
 }
 
 /// The collector's capabilities.
@@ -121,11 +86,7 @@ pub fn collector_capabilities() -> CollectorCapabilities {
             supported_summaries,
             rest,
         },
-        // Every `MatchOp`; a new variant fails to compile in `compare_op`.
-        predicate_ops: [MatchOp::Equal, MatchOp::NotEqual]
-            .into_iter()
-            .map(compare_op)
-            .collect(),
+        predicate_ops: vec![CompareOpKind::Eq, CompareOpKind::Ne],
         exact_accumulators: vec![
             ExactKind::Sum,
             ExactKind::Count,
@@ -155,7 +116,7 @@ pub fn collector_capabilities() -> CollectorCapabilities {
         placement: Placement {
             partitioned_by: PartitionedBy::Series,
         },
-        window_close_delay_ms: window_close_delay().as_millis() as u64,
+        window_close_delay_ms: WINDOW_CLOSE_DELAY.as_millis() as u64,
     }
 }
 
@@ -205,18 +166,6 @@ mod tests {
         assert_eq!(
             json["exact_accumulators"],
             serde_json::json!(["Sum", "Count", "Min", "Max"])
-        );
-    }
-
-    /// The KLL `k` bound is the planner's (both are `asap_sketchlib`'s cap).
-    #[test]
-    fn kll_k_bound_is_the_planners() {
-        let json: serde_json::Value = serde_json::from_str(&capabilities_json()).unwrap();
-        let kll = &json["executor"]["supported_summaries"][1];
-        assert_eq!(kll["summary"]["summary_type"], "KLL");
-        assert_eq!(
-            kll["parameters"]["k"]["le"],
-            asap_types::summary_type::KLL_MAX_K
         );
     }
 
