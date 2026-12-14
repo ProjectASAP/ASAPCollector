@@ -2327,6 +2327,76 @@ mod tests {
         assert!(drained.iter().all(|s| s.count == 2), "{drained:?}");
     }
 
+    /// Non-string attribute values are labels under the text the contract's
+    /// rule gives them (`prometheus_labels::AttributeValue::label_text`), as
+    /// on the backend's raw path: points that differ only in an int
+    /// attribute are two series, and each state carries its value's text.
+    #[test]
+    fn non_string_attributes_are_labels_by_their_text() {
+        use otel_arrow_dfe_pdata::proto::opentelemetry::common::v1::{
+            any_value::Value, AnyValue, KeyValue as Attribute,
+        };
+        use otel_arrow_dfe_pdata::proto::opentelemetry::metrics::v1::{
+            Gauge, Metric, MetricsData, NumberDataPoint, ResourceMetrics, ScopeMetrics,
+        };
+        use otel_arrow_dfe_pdata::proto::OtlpProtoMessage;
+        use otel_arrow_dfe_pdata::OtapPayload;
+        let typed = |key: &str, value: Value| Attribute {
+            key: key.into(),
+            value: Some(AnyValue { value: Some(value) }),
+        };
+        let point = |code: i64, ts: u64| {
+            NumberDataPoint::build()
+                .time_unix_nano(ts * 1_000_000)
+                .value_double(1.0)
+                .attributes(vec![
+                    typed("label_0", Value::StringValue("l0".into())),
+                    typed("code", Value::IntValue(code)),
+                    typed("ok", Value::BoolValue(code < 300)),
+                    typed("ratio", Value::DoubleValue(1.5)),
+                    typed("raw", Value::BytesValue(vec![1, 2])),
+                ])
+                .finish()
+        };
+        let data = MetricsData::new(vec![ResourceMetrics {
+            scope_metrics: vec![ScopeMetrics {
+                metrics: vec![Metric::build()
+                    .name("data")
+                    .data_gauge(Gauge::new(vec![
+                        point(200, T - 2_000),
+                        point(500, T - 1_000),
+                    ]))
+                    .finish()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }]);
+        let pdata = OtapPdata::new_todo_context(
+            OtapPayload::try_from(OtlpProtoMessage::Metrics(data)).expect("from OTLP"),
+        );
+        let views = super::super::views_file::parse(Q01).unwrap();
+        let mut executor = ViewExecutor::new(&views).unwrap();
+        decode(&mut executor, pdata);
+        let mut labels: Vec<Vec<KeyValue>> = states(executor.drain())
+            .into_iter()
+            .map(|state| {
+                assert_eq!(state.count, 1);
+                state.labels
+            })
+            .collect();
+        labels.sort_by(|a, b| a[1].value.cmp(&b[1].value));
+        let expected = |code: &str, ok: &str| {
+            vec![
+                KeyValue::new("label_0", "l0"),
+                KeyValue::new("code", code),
+                KeyValue::new("ok", ok),
+                KeyValue::new("ratio", "1.5"),
+                KeyValue::new("raw", "[1, 2]"),
+            ]
+        };
+        assert_eq!(labels, [expected("200", "true"), expected("500", "false")]);
+    }
+
     /// An evicted series' identity is forgotten with it, so a freed id taken
     /// by another series is not found under the old identity.
     #[test]
