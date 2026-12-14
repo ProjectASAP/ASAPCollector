@@ -2585,8 +2585,14 @@ mod tests {
         state.sketch_type = SketchType::Exact;
         state.view = Some(Arc::clone(&sum.identity));
         state.metric_name = sum.output_metric_name.clone();
-        // Sum 7.5, no compensation, seen.
-        state.payload = [7.5f64.to_le_bytes(), 0f64.to_le_bytes(), 1u64.to_le_bytes()].concat();
+        // Format version 1, kind Sum; sum 7.5, no compensation, seen.
+        state.payload = [
+            &[1u8, 0][..],
+            &7.5f64.to_le_bytes(),
+            &0f64.to_le_bytes(),
+            &1u64.to_le_bytes(),
+        ]
+        .concat();
         state.count = 3;
         let pdata = encode_envelopes_to_pdata(std::slice::from_ref(&state)).expect("encode");
         let decoded = decode_pdata_to_observations(pdata).expect("decode");

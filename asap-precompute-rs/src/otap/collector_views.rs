@@ -90,6 +90,13 @@ pub struct CollectorViewsConfig {
     /// with fresh partial states. Absent: a window is emitted at its close.
     #[serde(default)]
     pub open_window_emit_interval_ms: Option<u64>,
+    /// Resource attributes that are labels of every series of their
+    /// resource, by their OTLP names (`deployment.environment`): the same
+    /// list as ASAPQuery-backend's (Prometheus' `otlp.promote_resource_attributes`),
+    /// so the views key series by the labels the backend gives them.
+    /// Absent: none.
+    #[serde(default)]
+    pub promote_resource_attributes: Vec<String>,
 }
 
 /// The idle timer's period: a second, or the narrowest window if narrower.
@@ -276,7 +283,9 @@ fn create(
         .map(|v| Duration::from_millis(v.tumbling_window_width_ms))
         .min()
         .unwrap_or(MAX_TIMER_PERIOD);
-    let executor = ViewExecutor::new(&views).map_err(|e| format!("planner_views: {e}"))?;
+    let executor = ViewExecutor::new(&views)
+        .map_err(|e| format!("planner_views: {e}"))?
+        .promote_resource_attributes(config.promote_resource_attributes.clone());
     let metrics = views
         .views
         .iter()

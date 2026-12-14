@@ -7,8 +7,12 @@
 //! - `executor`: ASAPPlanner's `DeploymentCapabilities` with its own serde,
 //!   except that each `supported_summaries` entry is the planner's
 //!   `SupportedSummary` wrapped as `{"summary", "input", "parameters"}`. The
-//!   sketches, their input kind and their parameter ranges come from the
-//!   processor's dispatch table ([`SKETCH_TYPES`]). It is read with the
+//!   sketches are those a collector view builds: the rows of the
+//!   processor's dispatch table ([`SKETCH_TYPES`]) over the sample value
+//!   (DDSketch and KLL), with their input kind and parameter ranges. The
+//!   hand-configured `asap_sketches` processor builds more (HLL, Count
+//!   Sketch, Count-Min), but a view of one of those would make the
+//!   collector refuse the whole `collector-views.json`. It is read with the
 //!   planner's semantics in full: `supported_summaries` lists sketches only,
 //!   and every exact accumulator family is supported unless an exclusion
 //!   the fields expand into (`DeploymentCapabilities::exclusions`) rules it
@@ -16,6 +20,10 @@
 //!   and window over the sample value; `counter_semantics` (no reset
 //!   handling, no extrapolation) rules out the order-sensitive `Counter`
 //!   and `IRate` states ([`CollectorCapabilities::exclusion_of`]).
+//! - `exact_accumulators`: the exact accumulators a collector view builds
+//!   (`Sum`, `Count`, `Min`, `Max`), by `asap-types`' `ExactKind` names. A
+//!   control plane places an exact accumulator view on the collector only
+//!   if its kind is listed here.
 //! - `predicate_ops`: the label comparisons the runtime's matchers
 //!   ([`MatchOp`], `PrecomputeConfig::matchers`) evaluate, for every
 //!   operator that takes a predicate. The processor's own config sets no
@@ -36,6 +44,7 @@ use asap_types::ir::operator::{OperatorKind, Reduction, Source};
 use asap_types::ir::scalar::CompareOpKind;
 use asap_types::plan::physical_asap_dag::PhysicalASAPDAGNode;
 use asap_types::stages::PhysicalProperties;
+use asap_types::summary_type::ExactKind;
 use serde::ser::{Error as _, SerializeMap};
 use serde::{Serialize, Serializer};
 
@@ -45,8 +54,10 @@ use crate::matchers::MatchOp;
 /// The version of this format; a reader refuses one it does not know.
 /// Version 2: `executor` is read with the planner's semantics in full, so
 /// the exact accumulator families it does not exclude are built (version 1
-/// built sketches only, with the same JSON).
-pub const CAPABILITIES_VERSION: u32 = 2;
+/// built sketches only, with the same JSON). Version 3: `supported_summaries`
+/// lists only the sketches a collector view builds, and the exact
+/// accumulators built are listed in `exact_accumulators`.
+pub const CAPABILITIES_VERSION: u32 = 3;
 
 /// What `asap-collector --print-capabilities` prints.
 #[derive(Debug, Serialize)]
@@ -59,6 +70,8 @@ pub struct CollectorCapabilities {
     /// Label comparisons with a string literal, for every operator that
     /// takes a predicate.
     pub predicate_ops: Vec<CompareOpKind>,
+    /// The exact accumulators a collector view builds.
+    pub exact_accumulators: Vec<ExactKind>,
     /// The operators the collector runs.
     pub operators: Vec<OperatorCapability>,
     /// How series are partitioned across collector instances.
@@ -218,8 +231,11 @@ fn window_close_delay() -> Duration {
 
 /// The collector's capabilities.
 pub fn collector_capabilities() -> CollectorCapabilities {
+    // A collector view builds a sketch over the sample value only
+    // (`planner_views` refuses a label-input chain).
     let supported_summaries = SKETCH_TYPES
         .iter()
+        .filter(|spec| spec.input == SketchInput::Value)
         .map(|spec| CollectorSummary {
             summary: SupportedSummary {
                 summary_type: spec.algorithm,
@@ -254,6 +270,7 @@ pub fn collector_capabilities() -> CollectorCapabilities {
             .into_iter()
             .map(compare_op)
             .collect(),
+        exact_accumulators: vec![ExactKind::Sum, ExactKind::Count, ExactKind::Min, ExactKind::Max],
         operators: vec![
             OperatorCapability {
                 kind: OperatorKind::Scan,
