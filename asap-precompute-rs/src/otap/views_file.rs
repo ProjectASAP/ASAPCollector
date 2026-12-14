@@ -710,7 +710,8 @@ mod tests {
 
     #[test]
     fn a_root_that_is_not_a_view_is_refused() {
-        let text = q01_with(|f| f["dag"]["roots"] = serde_json::json!([0]));
+        // The `Scan` (node 0) as a second root: a valid DAG, not a view.
+        let text = q01_with(|f| f["dag"]["roots"] = serde_json::json!([0, 1]));
         assert!(matches!(
             parse(&text),
             Err(CollectorViewsError::RootNotAView { node: 0 })

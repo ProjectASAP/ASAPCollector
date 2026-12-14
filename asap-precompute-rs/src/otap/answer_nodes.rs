@@ -44,8 +44,8 @@ use crate::answers::{
     ks_distance, sketch_answers, topk_of, CardinalityClassifier, CardinalityRules, DriftRules,
     DriftTracker, Event, NoveltyTracker,
 };
-use crate::envelope::StateEnvelope;
 use crate::envelope::SketchType;
+use crate::envelope::StateEnvelope;
 use crate::observation::{KeyValue, Observation};
 use crate::precompute::{PrecomputeError, QuantileSketch};
 use crate::sketches::{decode_snapshot, KLLWrapper};

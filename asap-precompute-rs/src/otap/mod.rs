@@ -25,8 +25,6 @@ pub mod collector_views;
 #[cfg(feature = "otap-engine")]
 pub mod hh_accuracy;
 #[cfg(feature = "otap-engine")]
-pub mod views_file;
-#[cfg(feature = "otap-engine")]
 pub mod processor;
 #[cfg(feature = "otap-engine")]
 pub mod raw_forward;
@@ -35,10 +33,12 @@ pub mod scenario_generator;
 #[cfg(feature = "otap-engine")]
 pub mod view_executor;
 #[cfg(feature = "otap-engine")]
+pub mod views_file;
+#[cfg(feature = "otap-engine")]
 pub mod window_merge;
 
 pub use config::{ConfigError, PluginConfig, SketchDispatch};
 pub use schema::{
-    ATTR_STATE, ATTR_SCHEMA_VERSION, ATTR_SERIES_ID, ATTR_SKETCH_SIZE, ATTR_SKETCH_TYPE,
+    ATTR_SCHEMA_VERSION, ATTR_SERIES_ID, ATTR_SKETCH_SIZE, ATTR_SKETCH_TYPE, ATTR_STATE,
     ATTR_WINDOW_END_MS, ATTR_WINDOW_START_MS, SERIES_SCOPE_NAME,
 };

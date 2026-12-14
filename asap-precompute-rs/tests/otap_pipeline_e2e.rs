@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use asap_precompute_rs::envelope::{StateEnvelope, SketchType};
+use asap_precompute_rs::envelope::{SketchType, StateEnvelope};
 use asap_precompute_rs::observation::KeyValue;
 use asap_precompute_rs::otap::codec::{decode_pdata_to_observations, encode_envelopes_to_pdata};
 use async_trait::async_trait;

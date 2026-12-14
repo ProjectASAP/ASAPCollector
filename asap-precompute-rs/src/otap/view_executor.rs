@@ -49,7 +49,7 @@ use futures::StreamExt;
 use super::codec::ScalarPoint;
 use super::config::SKETCH_TYPES;
 use super::views_file::{CollectorView, CollectorViews};
-use crate::envelope::{StateEnvelope, SketchType, ViewIdentity};
+use crate::envelope::{SketchType, StateEnvelope, ViewIdentity};
 use crate::matchers::write_series_key;
 use crate::observation::{KeyValue, Observation, ObservationValueKind, SourceDescriptor};
 use crate::window::{idle_closed_through_ms, take_closed_windows, window_end_ms};
@@ -713,8 +713,9 @@ impl RefreshGroup {
         else {
             unreachable!("a loaded view is a SummaryTumblingWindowChain");
         };
-        let value_checker = create_planner_accumulator(summary_type, node.parameters.as_ref(), input)
-            .map_err(|e| Error::Invalid(format!("node {}: {e}", view.identity.node_id)))?;
+        let value_checker =
+            create_planner_accumulator(summary_type, node.parameters.as_ref(), input)
+                .map_err(|e| Error::Invalid(format!("node {}: {e}", view.identity.node_id)))?;
         self.roots.push(view.identity.node_id);
         self.views.push(GroupView {
             index,

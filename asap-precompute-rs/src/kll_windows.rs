@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::config::{AggregationMode, PrecomputeConfig, PrecomputeConfigSet};
-use crate::envelope::{StateEnvelope, SketchType};
+use crate::envelope::{SketchType, StateEnvelope};
 use crate::matchers::series_attrs;
 use crate::observation::{KeyValue, Observation, ObservationValueKind};
 use crate::precompute::{Precompute, PrecomputeError, Sketch, StatsSnapshot};
@@ -248,11 +248,7 @@ impl KllWindowStore {
     /// series. Queries never consume or mutate stored sketches. Bounds must
     /// align to panes, lie within retention, and exclude the open pane.
     /// Missing panes mean no observations, not interpolated samples.
-    pub fn query(
-        &self,
-        start_ms: u64,
-        end_ms: u64,
-    ) -> Result<Vec<StateEnvelope>, PrecomputeError> {
+    pub fn query(&self, start_ms: u64, end_ms: u64) -> Result<Vec<StateEnvelope>, PrecomputeError> {
         if start_ms >= end_ms
             || !start_ms.is_multiple_of(self.pane_ms)
             || !end_ms.is_multiple_of(self.pane_ms)

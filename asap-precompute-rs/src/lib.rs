@@ -29,7 +29,7 @@ pub use config::{
     AggId, AggregationMode, OnOverflow, PrecomputeConfig, PrecomputeConfigSet, SketchParams,
     WindowSpec,
 };
-pub use envelope::{StateEnvelope, SketchType, ViewIdentity};
+pub use envelope::{SketchType, StateEnvelope, ViewIdentity};
 pub use matchers::{LabelMatcher, MatchOp};
 pub use observation::{
     KeyValue, Observation, ObservationValue, ObservationValueKind, SourceDescriptor,
