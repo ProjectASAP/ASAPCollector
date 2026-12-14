@@ -119,6 +119,4 @@ worker. Every worker is a separate `RuntimePipeline` OS process and routes its
 output through OTAP's official `urn:otel:processor:debug` in detailed mode;
 debug payload/type views go to per-worker files rather than stdout.
 
----
-
-This is a temporary public snapshot for review.
+ 
