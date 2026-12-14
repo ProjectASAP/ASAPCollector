@@ -296,7 +296,7 @@ impl KllWindowStore {
                     count: entry.count,
                     aggregation_temporality: 1,
                     value: 0.0,
-                    lineage: None,
+                    state_sequence: None,
                 })
             })
             .collect()

@@ -13,7 +13,7 @@ asap_sketchlib = { git = "https://github.com/ProjectASAP/asap_sketchlib", rev = 
 serde = { version = "1", features = ["derive", "rc"] }
 thiserror = "1"
 # The wire contract with the backend that ingests collector view states:
-# lineage frame, view metadata keys, `collector-views.json`, capabilities,
+# sequence frame, view metadata keys, `collector-views.json`, capabilities,
 # exact state header, OTLP -> Prometheus labels.
 asap-collector-contract = { path = "../asap-collector-contract" }
 

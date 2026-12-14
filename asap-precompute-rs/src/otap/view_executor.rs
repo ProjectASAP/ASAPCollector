@@ -20,7 +20,7 @@
 //! `http.method` is `http_method`, an empty attribute is no label, a
 //! resource attribute is no label unless promoted). Points whose attributes
 //! give one label set are one series, with one state per view and window
-//! and one lineage, as the backend keys them. Each series is interned to a
+//! and one state sequence, as the backend keys them. Each series is interned to a
 //! dense id on its first point, and the attributes of that first point and
 //! its scope kept for the output (the backend translates them to the same
 //! label set) until every window holding it has closed; the id is then
@@ -62,7 +62,7 @@
 //! ([`ViewExecutor::counts`]). A run that fails anyway loses that window
 //! only ([`Closed::failures`]).
 //!
-//! Emissions and lineages: [`ViewExecutor::emit_open`] seals every open
+//! Emissions and state sequences: [`ViewExecutor::emit_open`] seals every open
 //! window's current run without closing the window (a later sample starts a
 //! new run), so a window may be emitted several times: open, at its close,
 //! and in corrections. Each emission holds the samples taken since the
@@ -70,7 +70,7 @@
 //! series key, which outlives its reusable id) the executor numbers the
 //! emissions 0, 1, 2, … within its producer epoch, kept while the window is
 //! within retention: 0 is a full, every later one a delta on the one before
-//! ([`Lineage`]). For DDSketch a delta is exactly the new samples' bucket
+//! ([`StateSequence`]). For DDSketch a delta is exactly the new samples' bucket
 //! counts; for KLL it is a KLL of the new samples, which merges within the
 //! sketch's rank error.
 //!
@@ -117,7 +117,7 @@ use crate::observation::{KeyValue, Observation, ObservationValueKind, SourceDesc
 use crate::window::window_end_ms;
 use asap_collector_contract::exact_state::frame_exact_state;
 use asap_collector_contract::prometheus_labels::ResourceLabels;
-use asap_collector_contract::Lineage;
+use asap_collector_contract::StateSequence;
 
 /// The memory one window's run may hold (its states and queued batches)
 /// before the executor fails it; well above 100,000 series of a 5 s DDSketch.
@@ -139,7 +139,7 @@ type Row = (u32, u64, f64);
 
 /// The collector views of one installed plan, built on the executor.
 pub struct ViewExecutor {
-    /// This instance's producer epoch, stamped on every state's lineage.
+    /// This instance's producer epoch, stamped on every state.
     epoch: u64,
     compiled: CompiledPhysicalDAG,
     /// The views, by source metric name.
@@ -243,7 +243,7 @@ struct RunGroup {
     /// state. Every view of the group filters series by labels only, so a
     /// series has a state in every view taking it whenever it has one in
     /// any: one sequence per (group, series, window) is the sequence of
-    /// each (view, series, window) lineage.
+    /// each (view, series, window) state sequence.
     sequences: BTreeMap<u64, HashMap<u64, u64>>,
     /// The on-time samples taken since the last flush.
     rows: Vec<Row>,
@@ -546,7 +546,7 @@ impl ViewExecutor {
     /// Ends the run of every window its group has closed, with `open` every
     /// open window's run too (the window stays open), and with
     /// `corrections` every correction run; encodes the states, each with the
-    /// next sequence of its lineage; and evicts the series no open window or
+    /// next number in its state sequence; and evicts the series no open window or
     /// correction run holds.
     fn seal(&mut self, closed: &mut Closed, corrections: bool, open: bool) {
         // (metric, group, window end, (run result, sample counts), is a
@@ -600,7 +600,7 @@ impl ViewExecutor {
                 })
                 .and_then(|outputs| {
                     let mut states = Vec::new();
-                    let mut lineage = |series: &Series| Lineage {
+                    let mut state_sequence = |series: &Series| StateSequence {
                         producer_epoch: epoch,
                         sequence: *of_run
                             .entry(key_hash(&series.key))
@@ -619,7 +619,7 @@ impl ViewExecutor {
                                 group.width_ms,
                                 &metric.series,
                                 sample_counts.as_deref(),
-                                &mut lineage,
+                                &mut state_sequence,
                                 &mut states,
                             )?;
                         }
@@ -1135,7 +1135,7 @@ fn encode(
     width_ms: u64,
     series: &[Option<Series>],
     sample_counts: Option<&[u64]>,
-    lineage: &mut impl FnMut(&Series) -> Lineage,
+    state_sequence: &mut impl FnMut(&Series) -> StateSequence,
     out: &mut Vec<SketchEnvelope>,
 ) -> Result<(), Error> {
     let fields = &batch.schema().fields;
@@ -1179,7 +1179,7 @@ fn encode(
             count,
             aggregation_temporality: DELTA_TEMPORALITY,
             value: 0.0,
-            lineage: Some(lineage(series)),
+            state_sequence: Some(state_sequence(series)),
         });
     }
     Ok(())
@@ -1807,22 +1807,23 @@ mod tests {
         let closed = executor.drain();
         all.extend(closed.corrections.clone());
         all.extend(states(closed));
-        let mut by_lineage: Map<(u64, String, u64), Vec<SketchEnvelope>> = Map::new();
+        let mut by_state_sequence: Map<(u64, String, u64), Vec<SketchEnvelope>> = Map::new();
         for state in all {
             let key = (
                 state.view.as_ref().unwrap().node_id,
                 series_key(&state.resource_labels, &state.labels),
                 state.window_end_ms,
             );
-            by_lineage.entry(key).or_default().push(state);
+            by_state_sequence.entry(key).or_default().push(state);
         }
-        for (key, states) in &by_lineage {
+        for (key, states) in &by_state_sequence {
             let sequences: Vec<u64> = states
                 .iter()
                 .map(|s| {
-                    let lineage = s.lineage.expect("a view state has a lineage");
-                    assert_eq!(lineage.producer_epoch, 7);
-                    lineage.sequence
+                    let state_sequence =
+                        s.state_sequence.expect("a view state has a state sequence");
+                    assert_eq!(state_sequence.producer_epoch, 7);
+                    state_sequence.sequence
                 })
                 .collect();
             assert_eq!(
@@ -1832,10 +1833,10 @@ mod tests {
             );
         }
         assert!(
-            by_lineage.values().any(|states| states.len() >= 3),
+            by_state_sequence.values().any(|states| states.len() >= 3),
             "some windows are emitted open, at close and corrected"
         );
-        by_lineage
+        by_state_sequence
     }
 
     /// DDSketch: a window's full and its deltas (open-window emissions, the
@@ -1902,8 +1903,8 @@ mod tests {
         let closed = states(executor.flush());
         assert_eq!(closed.len(), 1, "window T closes");
         assert_eq!(
-            closed[0].lineage,
-            Some(Lineage {
+            closed[0].state_sequence,
+            Some(StateSequence {
                 producer_epoch: 3,
                 sequence: 0
             })
@@ -1918,34 +1919,40 @@ mod tests {
         }
         assert_eq!(corrections.len(), 2);
         assert_eq!(corrections[0].payload, corrections[1].payload);
-        let lineages: Vec<(u64, Option<u64>)> = corrections
+        let state_sequences: Vec<(u64, Option<u64>)> = corrections
             .iter()
             .map(|c| {
-                let l = c.lineage.unwrap();
+                let l = c.state_sequence.unwrap();
                 (l.sequence, l.base_sequence())
             })
             .collect();
-        assert_eq!(lineages, [(1, Some(0)), (2, Some(1))]);
+        assert_eq!(state_sequences, [(1, Some(0)), (2, Some(1))]);
     }
 
     /// A restarted collector (a new executor, so a new epoch) starts its own
-    /// lineage of a window the previous one already emitted: a full, 0.
+    /// state sequence of a window the previous one already emitted: a full, 0.
     #[test]
     fn a_restart_starts_each_window_with_a_full_of_a_new_epoch() {
         let views = super::super::planner_views::parse(Q01).unwrap();
         let mut before = ViewExecutor::with_epoch(&views, 1).unwrap();
         before.observe(&sample(0, T - 3_000, 1.0));
         let first = states(before.emit_open());
-        assert_eq!(first[0].lineage.unwrap().sequence, 0);
+        assert_eq!(first[0].state_sequence.unwrap().sequence, 0);
         before.observe(&sample(0, T - 2_000, 2.0));
-        assert_eq!(states(before.emit_open())[0].lineage.unwrap().sequence, 1);
+        assert_eq!(
+            states(before.emit_open())[0]
+                .state_sequence
+                .unwrap()
+                .sequence,
+            1
+        );
         let mut after = ViewExecutor::new(&views).unwrap();
         assert_ne!(after.epoch(), before.epoch());
         after.observe(&sample(0, T - 1_000, 3.0));
         let restarted = states(after.drain());
         assert_eq!(
-            restarted[0].lineage,
-            Some(Lineage {
+            restarted[0].state_sequence,
+            Some(StateSequence {
                 producer_epoch: after.epoch(),
                 sequence: 0
             })
@@ -1970,7 +1977,7 @@ mod tests {
         let closed = states(closed);
         assert_eq!(closed.len(), 1);
         assert_eq!(closed[0].count, 1);
-        assert_eq!(closed[0].lineage.unwrap().sequence, 1);
+        assert_eq!(closed[0].state_sequence.unwrap().sequence, 1);
     }
 
     /// Out of order within an open window is on time. A sample of a window a
@@ -2113,7 +2120,7 @@ mod tests {
     /// Points whose attributes differ only in ways Prometheus' translation
     /// erases (`a.b` vs `a_b`, an empty attribute, a resource attribute that
     /// is no label) are one series, as the backend keys them: one state per
-    /// window holding every sample, one lineage.
+    /// window holding every sample, one state sequence.
     #[test]
     fn points_with_one_prometheus_label_set_are_one_series() {
         let point = |resource: Vec<KeyValue>, labels: Vec<KeyValue>, ts: u64, value: f64| {
@@ -2140,7 +2147,7 @@ mod tests {
             prometheus_labels(&states[0].resource_labels, &states[0].labels, &[]),
             [KeyValue::new("a_b", "x"), KeyValue::new("job", "j0")]
         );
-        assert_eq!(states[0].lineage.unwrap().sequence, 0);
+        assert_eq!(states[0].state_sequence.unwrap().sequence, 0);
     }
 
     /// The exact fixture plus `Q01`'s DDSketch view (node 100) over the same
@@ -2821,11 +2828,11 @@ mod tests {
         }
     }
 
-    /// Exact states carry the lineage frame as sketches do: per view,
+    /// Exact states carry the sequence frame as sketches do: per view,
     /// series and window a full (0), then a delta per emission of the open
     /// window and per correction. Two corrections of one late sample of the
     /// same value each are equal records (`Count` 1, `Sum` 5.0) but
-    /// sequences 1 and 2 of their lineage, so the backend merges both, and
+    /// numbers 1 and 2 in their state sequence, so the backend merges both, and
     /// the increments add up to the window's state.
     #[test]
     fn exact_deltas_and_equal_corrections_carry_distinct_sequences() {
@@ -2851,9 +2858,11 @@ mod tests {
                     .iter()
                     .filter(|s| s.view.as_ref().unwrap().node_id == node && s.window_end_ms == T)
                     .map(|s| {
-                        let lineage = s.lineage.expect("an exact state has a lineage");
-                        assert_eq!(lineage.producer_epoch, 9);
-                        (lineage.sequence, s.count, s.payload.clone())
+                        let state_sequence = s
+                            .state_sequence
+                            .expect("an exact state has a state sequence");
+                        assert_eq!(state_sequence.producer_epoch, 9);
+                        (state_sequence.sequence, s.count, s.payload.clone())
                     })
                     .collect()
             };
