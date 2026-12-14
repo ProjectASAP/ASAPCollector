@@ -1,8 +1,8 @@
 //! Loads the control plane's `collector-views.json`
-//! ([`asap_collector_contract::CollectorViewsFile`], the collector sub-DAG
+//! ([`asap_collector_contract::views_file::CollectorViewsFile`], the collector sub-DAG
 //! of an installed plan in ASAPPlanner's serde) and checks it against
 //! [`super::capabilities::collector_capabilities`], naming the node and
-//! field that fails. Each output must be a `SummaryTumblingWindowChain`
+//! field that fails. Each root must be a `SummaryTumblingWindowChain`
 //! reading a `TimeSeries` `Scan` through label `Filter`s only.
 
 use std::collections::{BTreeMap, HashMap};
@@ -27,10 +27,12 @@ use serde::Deserialize;
 use super::capabilities::{collector_capabilities, variant_name};
 use super::config::{SketchTypeSpec, SKETCH_TYPES};
 use crate::envelope::ViewIdentity;
-use asap_collector_contract::capabilities::SummaryInputKind;
-use asap_collector_contract::capabilities::{CollectorCapabilities, OperatorCapability};
+use asap_collector_contract::capabilities::{
+    CollectorCapabilities, OperatorCapability, SummaryInputKind,
+};
 use asap_collector_contract::metadata::view_metric_name;
-use asap_collector_contract::CollectorViewsFile;
+use asap_collector_contract::view_match::ViewMatchKey;
+use asap_collector_contract::views_file::CollectorViewsFile;
 
 /// The `INSTALLABLE_PLAN_WIRE_VERSION` of the ASAPPlanner revision whose
 /// `asap-types` this crate pins (`Cargo.toml`); bump the two together. The
@@ -73,6 +75,9 @@ pub struct CollectorViews {
     pub dag: PhysicalASAPDAG,
     /// The file's `backend_reads_raw`.
     pub backend_reads_raw: BTreeMap<String, bool>,
+    /// The file's `promote_resource_attributes`: the resource attributes
+    /// that are labels of every series of their resource.
+    pub promote_resource_attributes: Vec<String>,
 }
 
 impl CollectorViews {
@@ -149,7 +154,7 @@ pub fn load(path: &Path) -> Result<CollectorViews, CollectorViewsError> {
     parse(&text)
 }
 
-/// Parses `collector-views.json` and reads each output into a
+/// Parses `collector-views.json` and reads each root into a
 /// [`CollectorView`], refusing what the collector cannot execute.
 pub fn parse(text: &str) -> Result<CollectorViews, CollectorViewsError> {
     // The version first: a file of another version may not parse as this one.
@@ -181,10 +186,13 @@ pub fn parse(text: &str) -> Result<CollectorViews, CollectorViewsError> {
                 .iter()
                 .find(|view| view.node_id == root)
                 .ok_or(CollectorViewsError::RootNotAView { node: root })?;
+            let (view_state_key, view_selection) =
+                ViewMatchKey::of_view(view).to_metadata_texts()?;
             let identity = ViewIdentity {
                 plan_id: file.plan_id.clone(),
                 node_id: root as u64,
-                view_state_key: serde_json::to_string(view.view_state_key())?,
+                view_state_key,
+                view_selection,
             };
             leaf_view(
                 &nodes,
@@ -199,10 +207,11 @@ pub fn parse(text: &str) -> Result<CollectorViews, CollectorViewsError> {
         views,
         dag: file.dag,
         backend_reads_raw: file.backend_reads_raw,
+        promote_resource_attributes: file.promote_resource_attributes,
     })
 }
 
-/// Reads output `chain` into a [`CollectorView`]: the chain, then down its
+/// Reads root `chain` into a [`CollectorView`]: the chain, then down its
 /// input through label `Filter`s to the `Scan`.
 fn leaf_view(
     nodes: &HashMap<PhysicalASAPNodeId, &PhysicalASAPDAGNode>,
@@ -445,10 +454,8 @@ fn sketch(
     Ok(*algorithm)
 }
 
-/// Checks an exact accumulator chain of `kind`: it folds each sample's value,
-/// has no θ, and no exclusion the capabilities' `executor` expands into (in
-/// the planner's reading, every exact family is supported unless one rules
-/// it out) matches it.
+/// Checks an exact accumulator chain of `kind`: the capabilities'
+/// `exact_accumulators` list it, it folds each sample's value, and has no θ.
 fn exact(
     chain: &PhysicalASAPDAGNode,
     kind: ExactKind,
@@ -456,6 +463,16 @@ fn exact(
     capabilities: &CollectorCapabilities,
 ) -> Result<(), CollectorViewsError> {
     let id = chain.id;
+    if !capabilities.exact_accumulators.contains(&kind) {
+        return Err(not_executable(
+            id,
+            "summary_type",
+            format!(
+                "the collector builds the exact accumulators {:?}, not {kind:?}",
+                capabilities.exact_accumulators
+            ),
+        ));
+    }
     if *input != sample_value() {
         return Err(not_executable(
             id,
@@ -468,13 +485,6 @@ fn exact(
             id,
             "parameters",
             format!("an exact {kind:?} has no θ, not {parameters:?}"),
-        ));
-    }
-    if let Some(source) = capabilities.exclusion_of(chain) {
-        return Err(not_executable(
-            id,
-            "summary_type",
-            format!("an exact {kind:?} is excluded by the collector's {source}"),
         ));
     }
     Ok(())
@@ -818,10 +828,10 @@ mod tests {
         assert!(loaded.drops_raw("data"));
     }
 
-    /// An exact chain the capabilities exclude (a `Counter`, ruled out by
-    /// `counter_semantics`) is refused at `summary_type`.
+    /// An exact chain of a kind the capabilities' `exact_accumulators` do
+    /// not list (a `Counter`) is refused at `summary_type`.
     #[test]
-    fn an_excluded_exact_family_is_refused() {
+    fn an_unlisted_exact_kind_is_refused() {
         let (text, id) = exact_sum_with(|node| {
             node["payload"]["ASAP"]["SummaryTumblingWindowChain"]["summary_type"] =
                 serde_json::json!({"ExactAggregate": ["Counter", "Counter"]});

@@ -15,7 +15,7 @@ thiserror = "1"
 # The wire contract with the backend that ingests collector view states:
 # sequence frame, view metadata keys, `collector-views.json`, capabilities,
 # exact state header, OTLP -> Prometheus labels.
-asap-collector-contract = { path = "../asap-collector-contract" }
+asap-collector-contract = { path = "../asap-collector-contract", optional = true }
 
 # Apache Arrow is only pulled in by the OTAP codec. Consumers on the
 # row-oriented data model never touch Arrow, so the `otap` feature is
@@ -58,10 +58,9 @@ serde_json = { version = "1", optional = true }
 libc = { version = "0.2", optional = true }
 tokio = { version = "1", features = ["sync", "rt", "time", "net"], optional = true }
 # ASAPPlanner's shared types only (no planner, executor or solver), for the
-# capabilities the collector prints in the planner's vocabulary
-# (`otap::capabilities`); `asap-collector-contract` builds it anyway. Its
-# asap_sketchlib is the rev pinned above.
-asap-types = { git = "https://github.com/ProjectASAP/ASAPPlanner", rev = "a569a23a5a303c0fb1c165a863e3dc4dd92a15e3", package = "asap-types" }
+# `otap` modules (capabilities, collector views); `asap-collector-contract`
+# builds it anyway. Its asap_sketchlib is the rev pinned above.
+asap-types = { git = "https://github.com/ProjectASAP/ASAPPlanner", rev = "a569a23a5a303c0fb1c165a863e3dc4dd92a15e3", package = "asap-types", optional = true }
 # ASAPPlanner's executor at the same revision, which builds the collector
 # views' states (`otap::view_executor`). It adds no crate beyond those above:
 # its Arrow is the 58.x the OTAP crates resolve, its asap_sketchlib the rev
@@ -81,7 +80,12 @@ tokio = { version = "1", features = ["full"] }
 default = []
 # Enables `crate::otap` (plugin config + carrier attribute keys). No
 # dependency on real OTAP Dataflow crates.
-otap = ["dep:arrow-array", "dep:arrow-schema"]
+otap = [
+    "dep:arrow-array",
+    "dep:arrow-schema",
+    "dep:asap-collector-contract",
+    "dep:asap-types",
+]
 # Enables `otap::processor`/`otap::codec` — the real
 # `local::Processor<OtapPdata>` node (`AsapSketchesProcessor`) and its
 # direct `StateEnvelope <-> OtapPdata` binding, registered via

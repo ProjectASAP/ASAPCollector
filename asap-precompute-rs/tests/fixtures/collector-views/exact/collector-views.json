@@ -5,6 +5,7 @@
     "data": false
   },
   "window_close_delay_ms": 6000,
+  "promote_resource_attributes": [],
   "dag": {
     "nodes": [
       {
