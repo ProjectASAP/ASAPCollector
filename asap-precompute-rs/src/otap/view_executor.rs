@@ -2614,12 +2614,10 @@ mod tests {
                 "{kind:?}"
             );
             assert_eq!(EXACT_STATE_FORMAT_VERSION, 1);
-            let expected = if kind == ExactKind::Count {
-                4.0
-            } else if kind == ExactKind::Sum {
-                4.0
-            } else {
-                1.0
+            // Four samples of 1.0: sum and count 4, min and max 1.
+            let expected = match kind {
+                ExactKind::Sum | ExactKind::Count => 4.0,
+                _ => 1.0,
             };
             assert_eq!(
                 exact_value(kind, &state.payload[2..]),

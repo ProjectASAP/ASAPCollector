@@ -73,7 +73,7 @@ pub fn series_labels(
             "service.instance.id" => instance = Some(kv.value.as_str()),
             _ => {}
         }
-        if !kv.value.is_empty() && promote_resource_attributes.iter().any(|p| *p == kv.key) {
+        if !kv.value.is_empty() && promote_resource_attributes.contains(&kv.key) {
             if let Some(label) = label_name(&kv.key) {
                 promoted.insert(label.into_owned(), &kv.value);
             }
