@@ -2508,6 +2508,58 @@ mod tests {
         }
     }
 
+    /// Two views with one view state key and two selections (`region="r0"`
+    /// and `region="r1"`) hold different states: each state's metadata
+    /// carries its view's selection next to its key, so a receiver that
+    /// matches by `(asap.view_state_key, asap.view_selection)` tells them
+    /// apart, in this and any other plan.
+    #[test]
+    fn views_of_one_key_and_two_selections_carry_distinct_match_keys() {
+        use otel_arrow_dfe_pdata::proto::opentelemetry::common::v1::any_value::Value;
+        let views =
+            super::super::views_file::parse(&super::super::views_file::two_selection_views())
+                .expect("two views load");
+        let [r0, r1] = views.views.as_slice() else {
+            panic!("two views");
+        };
+        assert_eq!(r0.identity.view_state_key, r1.identity.view_state_key);
+        let states: Vec<StateEnvelope> = [r0, r1]
+            .iter()
+            .map(|view| StateEnvelope {
+                view: Some(Arc::clone(&view.identity)),
+                metric_name: format!("data.asap_view.{}", view.identity.node_id),
+                ..q01_state(1_767_225_600_000)
+            })
+            .collect();
+        let (_, data) = otlp_request(encode_envelopes_to_pdata(&states).expect("encode"));
+        let match_keys: Vec<(String, String)> = data
+            .resource_metrics
+            .iter()
+            .flat_map(|r| &r.scope_metrics)
+            .flat_map(|s| &s.metrics)
+            .map(|metric| {
+                let text = |key: &str| {
+                    metric
+                        .metadata
+                        .iter()
+                        .find(|kv| kv.key == key)
+                        .and_then(|kv| kv.value.as_ref()?.value.as_ref())
+                        .map(|value| match value {
+                            Value::StringValue(text) => text.clone(),
+                            other => panic!("{key}: {other:?}"),
+                        })
+                        .unwrap_or_else(|| panic!("{}: no {key}", metric.name))
+                };
+                (text("asap.view_state_key"), text("asap.view_selection"))
+            })
+            .collect();
+        assert_eq!(match_keys.len(), 2);
+        assert_eq!(match_keys[0].0, match_keys[1].0);
+        assert_ne!(match_keys[0], match_keys[1]);
+        assert!(match_keys[0].1.contains("\"r0\""), "{}", match_keys[0].1);
+        assert!(match_keys[1].1.contains("\"r1\""), "{}", match_keys[1].1);
+    }
+
     /// The collector instance id of [`q01_state`] (and of the q01 wire fixture).
     const Q01_INSTANCE_ID: u64 = 9_241_337_045_811_906_213;
 
