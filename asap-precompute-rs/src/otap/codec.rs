@@ -71,15 +71,18 @@ use otel_arrow_dfe_pdata_views::views::metrics::{
 use otel_arrow_dfe_pdata_views::views::resource::ResourceView;
 
 use crate::config::{sketch_size_string, SketchParams};
-use crate::envelope::{Lineage, SketchEnvelope, SketchType, ViewIdentity};
+use crate::envelope::{SketchEnvelope, SketchType, ViewIdentity};
 use crate::observation::{KeyValue, Observation, ObservationValue, SourceDescriptor};
 
-use super::schema::META_PRODUCER_EPOCH;
 use super::schema::{
     ATTR_ENVELOPE, ATTR_SCHEMA_VERSION, ATTR_SERIES_ID, ATTR_SKETCH_SIZE, ATTR_SKETCH_TYPE,
-    ATTR_WINDOW_END_MS, ATTR_WINDOW_START_MS, META_NODE_ID, META_PLAN_ID, META_VIEW_STATE_KEY,
-    SERIES_SCOPE_NAME,
+    ATTR_WINDOW_END_MS, ATTR_WINDOW_START_MS, SERIES_SCOPE_NAME,
 };
+use asap_collector_contract::metadata::{
+    NODE_ID as META_NODE_ID, PLAN_ID as META_PLAN_ID, PRODUCER_EPOCH as META_PRODUCER_EPOCH,
+    VIEW_STATE_KEY as META_VIEW_STATE_KEY,
+};
+use asap_collector_contract::Lineage;
 
 /// Failure modes for [`encode_envelopes_to_pdata`] / [`decode_pdata_to_observations`].
 #[derive(Debug, Error)]

@@ -1,5 +1,5 @@
 {
-  "about": "OTLP (resource attributes, point attributes) -> Prometheus label set, as Prometheus' OTLP receiver translates them by default. The same table is a golden test in the collector (asap-precompute-rs/tests/golden/otlp-prometheus-labels.json) and in ASAPQuery-backend (crates/adapters/ingest/otlp); edit both together. labels: sorted by name, without __name__. Attribute values are text.",
+  "about": "OTLP (resource attributes, point attributes) -> Prometheus label set, as Prometheus' OTLP receiver translates them by default. asap-collector-contract's prometheus_labels is tested against it, and exports it as GOLDEN_OTLP_PROMETHEUS_LABELS for a dependent's own OTLP path. labels: sorted by name, without __name__. Attribute values are text.",
   "cases": [
     {
       "name": "plain point attributes are labels",

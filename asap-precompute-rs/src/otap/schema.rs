@@ -4,10 +4,12 @@
 //! `sketch.series_id` on the Scope, and RECORD keys on each data point (see
 //! `docs/data_model.md`). A collector view's state keeps the received
 //! Resource, Scope and point attributes; its view identity is the Metric's
-//! metadata (`asap.*`) and its state the point's `sketch.envelope`.
+//! metadata (`asap_collector_contract::metadata`) and its state the point's
+//! `sketch.envelope`.
 
-/// ASAPv1 sketch envelope bytes from `asap_sketchlib` (RECORD).
-pub const ATTR_ENVELOPE: &str = "sketch.envelope";
+/// ASAPv1 sketch envelope bytes from `asap_sketchlib` (RECORD); a
+/// collector view state's framed bytes use the same attribute.
+pub const ATTR_ENVELOPE: &str = asap_collector_contract::metadata::ENVELOPE_ATTRIBUTE;
 /// Canonical [`crate::envelope::SketchType::name`] (SCHEMA).
 pub const ATTR_SKETCH_TYPE: &str = "sketch.type";
 /// Envelope schema version (SCHEMA).
@@ -23,20 +25,3 @@ pub const ATTR_SKETCH_SIZE: &str = "sketch.size";
 /// Scope name of a hand-configured sketch's series (DICTIONARY / LABELS):
 /// its attributes are the series labels.
 pub const SERIES_SCOPE_NAME: &str = "asap.series";
-/// Metric metadata of a collector view's state: `PhysicalASAPDAG::plan_id()`
-/// of the installed plan (string).
-pub const META_PLAN_ID: &str = "asap.plan_id";
-/// Metric metadata of a collector view's state: the view's node id (int).
-pub const META_NODE_ID: &str = "asap.node_id";
-/// Metric metadata of a collector view's state: the planner's
-/// `ViewStateKey`, as JSON (string).
-pub const META_VIEW_STATE_KEY: &str = "asap.view_state_key";
-/// Metric metadata of a collector view's state: the producer epoch, the
-/// sending collector instance's random start id, as decimal text (string).
-/// The rest of a state's lineage (its sequence, and whether it is a full or
-/// a delta) is in the lineage frame around its `sketch.envelope` bytes
-/// ([`crate::envelope::Lineage::frame`]).
-pub const META_PRODUCER_EPOCH: &str = "asap.producer_epoch";
-/// A collector view's metric is named `<source metric>.asap_view.<node id>`;
-/// names containing it are reserved.
-pub const VIEW_NAME_INFIX: &str = ".asap_view.";

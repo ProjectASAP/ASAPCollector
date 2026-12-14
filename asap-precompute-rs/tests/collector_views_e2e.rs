@@ -7,7 +7,7 @@
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use asap_precompute_rs::envelope::Lineage;
+use asap_collector_contract::Lineage;
 use asap_precompute_rs::otap::codec::{decode_each, decode_each_scalar, encode_envelopes_to_pdata};
 use asap_precompute_rs::otap::planner_views;
 use asap_precompute_rs::otap::view_executor::ViewExecutor;

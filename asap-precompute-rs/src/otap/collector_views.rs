@@ -25,7 +25,7 @@
 //! `docs/design/collector-sketch-ingest.md`, section 8): the processor's
 //! producer epoch, drawn at start, as the metric's `asap.producer_epoch`
 //! metadata, and the record's sequence and kind in the lineage frame in
-//! front of its `sketch.envelope` bytes ([`crate::envelope::Lineage::frame`]).
+//! front of its `sketch.envelope` bytes ([`asap_collector_contract::Lineage::frame`]).
 //! A window's first emission for a series is a full
 //! (sequence 0); every later one (an open-window emission, the close, a
 //! correction) is a delta on the one before: the state of the samples since,

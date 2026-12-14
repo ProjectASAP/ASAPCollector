@@ -348,6 +348,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "asap-collector-contract"
+version = "0.1.0"
+dependencies = [
+ "asap-types",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "asap-executor"
 version = "0.1.0"
 source = "git+https://github.com/ProjectASAP/ASAPPlanner?rev=a569a23a5a303c0fb1c165a863e3dc4dd92a15e3#a569a23a5a303c0fb1c165a863e3dc4dd92a15e3"
@@ -372,6 +381,7 @@ dependencies = [
  "ahash 0.8.12",
  "arrow-array",
  "arrow-schema",
+ "asap-collector-contract",
  "asap-executor",
  "asap-types",
  "asap_sketchlib",
