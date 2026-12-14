@@ -1,5 +1,6 @@
 //! What the collector can run, in ASAPPlanner's vocabulary: the JSON
-//! `asap-collector --print-capabilities` prints. A control plane reads it to
+//! `asap-collector --print-capabilities` prints, in the format of
+//! `asap_collector_contract::capabilities`. A control plane reads it to
 //! decide which nodes of an installed plan run on the collector.
 //!
 //! Each capability is stated once:
@@ -36,169 +37,20 @@
 
 use std::time::Duration;
 
+use asap_collector_contract::capabilities::{
+    CollectorCapabilities, CollectorSummary, ExecutorCapabilities, OperatorCapability,
+    PartitionedBy, Placement, SummaryInputKind, CAPABILITIES_VERSION,
+};
 use asap_types::deployment_capabilities::{
-    CandidateDescription, CounterSemanticsSupport, DeploymentCapabilities, ExclusionSource,
-    SupportedSummary,
+    CounterSemanticsSupport, DeploymentCapabilities, SupportedSummary,
 };
 use asap_types::ir::operator::{OperatorKind, Reduction, Source};
 use asap_types::ir::scalar::CompareOpKind;
-use asap_types::plan::physical_asap_dag::PhysicalASAPDAGNode;
-use asap_types::stages::PhysicalProperties;
 use asap_types::summary_type::ExactKind;
-use serde::ser::{Error as _, SerializeMap};
-use serde::{Serialize, Serializer};
+use serde::Serialize;
 
-use super::config::{PluginConfig, SketchInput, SketchParameter, SKETCH_TYPES};
+use super::config::{PluginConfig, SKETCH_TYPES};
 use crate::matchers::MatchOp;
-
-/// The version of this format; a reader refuses one it does not know.
-/// Version 2: `executor` is read with the planner's semantics in full, so
-/// the exact accumulator families it does not exclude are built (version 1
-/// built sketches only, with the same JSON). Version 3: `supported_summaries`
-/// lists only the sketches a collector view builds, and the exact
-/// accumulators built are listed in `exact_accumulators`.
-pub const CAPABILITIES_VERSION: u32 = 3;
-
-/// What `asap-collector --print-capabilities` prints.
-#[derive(Debug, Serialize)]
-pub struct CollectorCapabilities {
-    /// [`CAPABILITIES_VERSION`].
-    pub capabilities_version: u32,
-    /// The planner's executor capabilities, with the collector's sketch
-    /// entries.
-    pub executor: ExecutorCapabilities,
-    /// Label comparisons with a string literal, for every operator that
-    /// takes a predicate.
-    pub predicate_ops: Vec<CompareOpKind>,
-    /// The exact accumulators a collector view builds.
-    pub exact_accumulators: Vec<ExactKind>,
-    /// The operators the collector runs.
-    pub operators: Vec<OperatorCapability>,
-    /// How series are partitioned across collector instances.
-    pub placement: Placement,
-    /// The longest time after a window's end before it is emitted.
-    pub window_close_delay_ms: u64,
-}
-
-/// `executor`: `DeploymentCapabilities` with its planner serde, except that
-/// `supported_summaries` holds [`CollectorSummary`] entries.
-#[derive(Debug)]
-pub struct ExecutorCapabilities {
-    /// One entry per sketch the collector builds.
-    pub supported_summaries: Vec<CollectorSummary>,
-    /// Every other field; its own `supported_summaries` is `None`.
-    pub rest: DeploymentCapabilities,
-}
-
-impl ExecutorCapabilities {
-    /// The planner's `DeploymentCapabilities` these state: `rest` with the
-    /// entries' `summary` fields as its `supported_summaries`.
-    pub fn deployment_capabilities(&self) -> DeploymentCapabilities {
-        DeploymentCapabilities {
-            supported_summaries: Some(
-                self.supported_summaries
-                    .iter()
-                    .map(|entry| entry.summary.clone())
-                    .collect(),
-            ),
-            ..self.rest.clone()
-        }
-    }
-}
-
-impl Serialize for ExecutorCapabilities {
-    /// `supported_summaries` first, then `rest`'s other fields as the
-    /// planner serializes them.
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let serde_json::Value::Object(rest) =
-            serde_json::to_value(&self.rest).map_err(S::Error::custom)?
-        else {
-            return Err(S::Error::custom("DeploymentCapabilities is not an object"));
-        };
-        let mut map = serializer.serialize_map(None)?;
-        map.serialize_entry("supported_summaries", &self.supported_summaries)?;
-        for (key, value) in rest.iter().filter(|(k, _)| *k != "supported_summaries") {
-            map.serialize_entry(key, value)?;
-        }
-        map.end()
-    }
-}
-
-/// An entry of `executor.supported_summaries`: the planner's
-/// `SupportedSummary` plus what only the collector states.
-#[derive(Debug, Serialize)]
-pub struct CollectorSummary {
-    /// The sketch and the readouts the collector answers from it.
-    pub summary: SupportedSummary,
-    /// What the sketch reads from a sample.
-    pub input: SketchInput,
-    /// Each size parameter, by its `SketchParams` field name, with the
-    /// values the collector accepts.
-    #[serde(serialize_with = "serialize_parameters")]
-    pub parameters: &'static [SketchParameter],
-}
-
-fn serialize_parameters<S: Serializer>(
-    parameters: &&'static [SketchParameter],
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    let mut map = serializer.serialize_map(Some(parameters.len()))?;
-    for parameter in parameters.iter() {
-        map.serialize_entry(parameter.name, &parameter.range)?;
-    }
-    map.end()
-}
-
-impl CollectorCapabilities {
-    /// The capability of `executor` that rules out `node` in the planner's
-    /// reading: the source of the first of its exclusions
-    /// (`DeploymentCapabilities::exclusions`) that matches the node's
-    /// operator, θ, timing and lifetime. `None` when none does, e.g. for
-    /// an ingestion-time exact `Sum` chain.
-    pub fn exclusion_of(&self, node: &PhysicalASAPDAGNode) -> Option<ExclusionSource> {
-        let candidate = CandidateDescription {
-            operator: &node.payload,
-            parameters: node.parameters.as_ref(),
-            physical_properties: PhysicalProperties::new(node.output_state.timing, node.lifetime)
-                .ok()?,
-            read_summary_type: None,
-        };
-        self.executor
-            .deployment_capabilities()
-            .exclusions()
-            .into_iter()
-            .find(|excluded| excluded.exclusion.matches(&candidate))
-            .map(|excluded| excluded.source)
-    }
-}
-
-/// One operator the collector runs, with the limits of that operator only.
-#[derive(Debug, Serialize)]
-pub struct OperatorCapability {
-    /// The planner's name of the operator.
-    pub kind: OperatorKind,
-    /// `Scan`: the `Source` variants it reads.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub sources: Vec<String>,
-    /// Chain: the `Reduction` variants it runs.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub reductions: Vec<String>,
-}
-
-/// How series are partitioned across collector instances.
-#[derive(Debug, Serialize)]
-pub struct Placement {
-    /// What all samples reaching one instance share.
-    pub partitioned_by: PartitionedBy,
-}
-
-/// What all samples reaching one collector instance share.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PartitionedBy {
-    /// All samples of one series reach one instance.
-    Series,
-}
 
 /// The planner's comparison for one of the runtime's matchers.
 fn compare_op(op: MatchOp) -> CompareOpKind {
@@ -235,7 +87,7 @@ pub fn collector_capabilities() -> CollectorCapabilities {
     // (`planner_views` refuses a label-input chain).
     let supported_summaries = SKETCH_TYPES
         .iter()
-        .filter(|spec| spec.input == SketchInput::Value)
+        .filter(|spec| spec.input == SummaryInputKind::Value)
         .map(|spec| CollectorSummary {
             summary: SupportedSummary {
                 summary_type: spec.algorithm,
@@ -243,7 +95,11 @@ pub fn collector_capabilities() -> CollectorCapabilities {
                 readouts: Vec::new(),
             },
             input: spec.input,
-            parameters: spec.parameters,
+            parameters: spec
+                .parameters
+                .iter()
+                .map(|parameter| (parameter.name.to_string(), parameter.range))
+                .collect(),
         })
         .collect();
     let rest = DeploymentCapabilities {
@@ -311,6 +167,8 @@ pub fn capabilities_json() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use asap_types::deployment_capabilities::ExclusionSource;
+    use asap_types::plan::physical_asap_dag::PhysicalASAPDAGNode;
 
     /// The printed JSON, byte for byte.
     #[test]
@@ -362,90 +220,12 @@ mod tests {
         );
     }
 
-    /// The whole output loads into the design doc's control-plane types,
-    /// which deny unknown fields.
+    /// The printed JSON reads back into the contract's type as the value
+    /// it was printed from.
     #[test]
-    fn output_loads_into_the_control_plane_types() {
-        use asap_types::deployment_capabilities::CandidateExclusion;
-        use asap_types::summary_type::SummaryFamily;
-        use serde::Deserialize;
-        use std::collections::BTreeMap;
-
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        #[allow(dead_code)]
-        struct Capabilities {
-            capabilities_version: u32,
-            executor: Executor,
-            predicate_ops: Vec<CompareOpKind>,
-            exact_accumulators: Vec<asap_types::summary_type::ExactKind>,
-            operators: Vec<Operator>,
-            placement: PlacementIn,
-            window_close_delay_ms: u64,
-        }
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        #[allow(dead_code)]
-        struct Executor {
-            supported_summaries: Vec<Summary>,
-            raw_data_retained: bool,
-            query_time_results_retained: bool,
-            counter_semantics: CounterSemanticsSupport,
-            state_not_mergeable_across_windows: Vec<SummaryFamily>,
-            excluded_candidates: Vec<CandidateExclusion>,
-        }
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        #[allow(dead_code)]
-        struct Summary {
-            summary: SupportedSummary,
-            input: Input,
-            parameters: BTreeMap<String, Range>,
-        }
-        #[derive(Deserialize)]
-        #[serde(rename_all = "lowercase")]
-        enum Input {
-            Value,
-            Label,
-        }
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        #[allow(dead_code)]
-        struct Range {
-            gt: Option<f64>,
-            ge: Option<f64>,
-            lt: Option<f64>,
-            le: Option<f64>,
-        }
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        #[allow(dead_code)]
-        struct Operator {
-            kind: OperatorKind,
-            #[serde(default)]
-            sources: Vec<String>,
-            #[serde(default)]
-            reductions: Vec<String>,
-        }
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        #[allow(dead_code)]
-        struct PlacementIn {
-            partitioned_by: Partition,
-        }
-        #[derive(Deserialize)]
-        #[serde(rename_all = "snake_case")]
-        enum Partition {
-            Series,
-            #[allow(dead_code)]
-            Labels(Vec<String>),
-        }
-
-        let loaded: Capabilities = serde_json::from_str(&capabilities_json()).unwrap();
-        assert_eq!(loaded.capabilities_version, CAPABILITIES_VERSION);
-        assert_eq!(loaded.executor.supported_summaries.len(), 2);
-        assert_eq!(loaded.exact_accumulators.len(), 4);
-        assert!(matches!(loaded.placement.partitioned_by, Partition::Series));
+    fn output_reads_back_into_the_contract_type() {
+        let loaded: CollectorCapabilities = serde_json::from_str(&capabilities_json()).unwrap();
+        assert_eq!(loaded, collector_capabilities());
         assert_eq!(loaded.window_close_delay_ms, 6000);
     }
 

@@ -35,6 +35,12 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --features otap-engine,stream-benchmark -- -D warnings
       - run: cargo test --features otap-engine,stream-benchmark
+      - name: asap-collector-contract
+        working-directory: asap-collector-contract
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test
 
   acceptance:
     needs: checks

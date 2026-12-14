@@ -25,6 +25,7 @@ use crate::sketches::{
     CountSketchWrapper, DDSketchObserver, DDSketchWrapper, HLLObserver, HLLWrapper, KLLObserver,
     KLLWrapper,
 };
+use asap_collector_contract::capabilities::{ParameterRange, SummaryInputKind};
 use asap_sketchlib::SketchAlgorithm;
 
 // -- Sketch-type spellings accepted in the plugin's TOML
@@ -239,64 +240,6 @@ pub fn resolve(config: &PluginConfig) -> Result<(PrecomputeConfig, SketchDispatc
     Ok((pcfg, dispatch))
 }
 
-/// How a sketch reads a sample: its value, or the value of one label.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SketchInput {
-    /// The sample value (DDSketch, KLL).
-    Value,
-    /// One label's value, as a key (HLL, CountSketch, Count-Min).
-    Label,
-}
-
-/// The bounds a sketch parameter must meet; `None` leaves that side open.
-/// JSON: the bounds that are set, e.g. `{"gt": 0, "lt": 1}`.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct ParameterRange {
-    /// Exclusive lower bound.
-    pub gt: Option<f64>,
-    /// Inclusive lower bound.
-    pub ge: Option<f64>,
-    /// Exclusive upper bound.
-    pub lt: Option<f64>,
-    /// Inclusive upper bound.
-    pub le: Option<f64>,
-}
-
-impl ParameterRange {
-    /// Whether `v` meets every bound; NaN meets none.
-    pub fn contains(&self, v: f64) -> bool {
-        self.gt.is_none_or(|b| v > b)
-            && self.ge.is_none_or(|b| v >= b)
-            && self.lt.is_none_or(|b| v < b)
-            && self.le.is_none_or(|b| v <= b)
-    }
-}
-
-impl serde::Serialize for ParameterRange {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
-        let bounds = [
-            ("gt", self.gt),
-            ("ge", self.ge),
-            ("lt", self.lt),
-            ("le", self.le),
-        ];
-        let mut map = serializer.serialize_map(None)?;
-        for (name, bound) in bounds {
-            match bound {
-                // Whole bounds print as integers (`1`, not `1.0`).
-                Some(b) if b.fract() == 0.0 && b.abs() < 2f64.powi(53) => {
-                    map.serialize_entry(name, &(b as i64))?
-                }
-                Some(b) => map.serialize_entry(name, &b)?,
-                None => {}
-            }
-        }
-        map.end()
-    }
-}
-
 /// One size parameter of a sketch type, by its ASAPPlanner `SketchParams`
 /// field name.
 #[derive(Clone, Copy, Debug)]
@@ -332,7 +275,7 @@ pub struct SketchTypeSpec {
     /// The ASAPPlanner / `asap_sketchlib` name of the sketch.
     pub algorithm: SketchAlgorithm,
     /// What the sketch reads from a sample.
-    pub input: SketchInput,
+    pub input: SummaryInputKind,
     /// Its size parameters, with the ranges `resolve` accepts.
     pub parameters: &'static [SketchParameter],
     /// The runtime's tag for the sketch, stamped on every envelope.
@@ -383,7 +326,7 @@ pub const SKETCH_TYPES: &[SketchTypeSpec] = &[
         config_name: SKETCH_TYPE_DDSKETCH,
         sketch_type: SketchType::DDSketch,
         algorithm: SketchAlgorithm::DDSketch,
-        input: SketchInput::Value,
+        input: SummaryInputKind::Value,
         parameters: &[SketchParameter {
             name: "alpha",
             config_key: Some("relative_accuracy"),
@@ -408,7 +351,7 @@ pub const SKETCH_TYPES: &[SketchTypeSpec] = &[
         config_name: SKETCH_TYPE_KLL,
         sketch_type: SketchType::KLLSketch,
         algorithm: SketchAlgorithm::KLL,
-        input: SketchInput::Value,
+        input: SummaryInputKind::Value,
         parameters: &[SketchParameter {
             name: "k",
             config_key: Some("k"),
@@ -439,7 +382,7 @@ pub const SKETCH_TYPES: &[SketchTypeSpec] = &[
         config_name: SKETCH_TYPE_HLL,
         sketch_type: SketchType::HLLSketch,
         algorithm: SketchAlgorithm::HLL,
-        input: SketchInput::Label,
+        input: SummaryInputKind::Label,
         parameters: &[SketchParameter {
             name: "precision",
             config_key: None,
@@ -461,7 +404,7 @@ pub const SKETCH_TYPES: &[SketchTypeSpec] = &[
         config_name: SKETCH_TYPE_COUNTSKETCH,
         sketch_type: SketchType::CountSketch,
         algorithm: SketchAlgorithm::CountSketch,
-        input: SketchInput::Label,
+        input: SummaryInputKind::Label,
         parameters: &[
             SketchParameter {
                 name: "width",
@@ -494,7 +437,7 @@ pub const SKETCH_TYPES: &[SketchTypeSpec] = &[
         config_name: SKETCH_TYPE_COUNTMINSKETCH,
         sketch_type: SketchType::CountMinSketch,
         algorithm: SketchAlgorithm::CountMinSketch,
-        input: SketchInput::Label,
+        input: SummaryInputKind::Label,
         parameters: &[
             SketchParameter {
                 name: "width",
@@ -523,7 +466,7 @@ pub const SKETCH_TYPES: &[SketchTypeSpec] = &[
         config_name: SKETCH_TYPE_COUNTMINSKETCH_HEAP,
         sketch_type: SketchType::CountMinSketchWithHeap,
         algorithm: SketchAlgorithm::CountMinSketchWithHeap,
-        input: SketchInput::Label,
+        input: SummaryInputKind::Label,
         parameters: &[
             SketchParameter {
                 name: "width",

@@ -12,13 +12,17 @@ OTAP Dataflow's Arrow-native streaming model as a single unified
 
 ## Layout
 
-One crate: [`asap-precompute-rs/`](./asap-precompute-rs). Three feature
-levels, each `cargo build`-able on its own with no manual staging or
-overlay step:
+Two crates. [`asap-collector-contract/`](./asap-collector-contract) is the
+wire contract with the backend that ingests collector view states (lineage
+frame, view metadata keys, `collector-views.json`, capabilities, exact state
+header, OTLP → Prometheus labels and their golden table); the backend pins
+it by git rev. [`asap-precompute-rs/`](./asap-precompute-rs) is the
+collector, at three feature levels, each `cargo build`-able on its own with
+no manual staging or overlay step:
 
 | Feature | What it adds | Extra dependency |
 |---|---|---|
-| *(default, no features)* | Host-neutral precompute runtime — the sketch types, windowing, overflow policy. No Arrow, no OTAP, no Tokio. | none |
+| *(default, no features)* | Host-neutral precompute runtime — the sketch types, windowing, overflow policy. No Arrow, no OTAP, no Tokio. | `asap-collector-contract` (with `asap-types`) |
 | `otap` | Plugin config (`otap::config`) and the `sketch.*` carrier keys. | `arrow-array`, `arrow-schema` |
 | `otap-engine` | The real OTAP node: `AsapSketchesProcessor` (a genuine `local::Processor<OtapPdata>`, `linkme`-registered) and its direct `SketchEnvelope <-> OtapPdata` binding (`otap::codec`). | the real `otel-arrow-dfe-*` crates, via a plain git dependency pinned to a specific `open-telemetry/otel-arrow` commit — see `Cargo.toml` |
 

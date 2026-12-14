@@ -12,6 +12,10 @@ license = "MIT"
 asap_sketchlib = { git = "https://github.com/ProjectASAP/asap_sketchlib", rev = "d050037bb127d425cb4160ea9b5960856ef3188c" }
 serde = { version = "1", features = ["derive", "rc"] }
 thiserror = "1"
+# The wire contract with the backend that ingests collector view states:
+# lineage frame, view metadata keys, `collector-views.json`, capabilities,
+# exact state header, OTLP -> Prometheus labels.
+asap-collector-contract = { path = "../asap-collector-contract" }
 
 # Apache Arrow is only pulled in by the OTAP codec. Consumers on the
 # row-oriented data model never touch Arrow, so the `otap` feature is

@@ -363,7 +363,7 @@ merges a delta only onto its exact base and drops duplicates by
 defines the receiver rules.
 
 The sequence and kind travel in a binary lineage frame in front of the
-state's ASAPv1 bytes in `sketch.envelope` (`envelope::Lineage::frame`):
+state's ASAPv1 bytes in `sketch.envelope` (`asap_collector_contract::Lineage::frame`):
 
 ```text
 [ 0xA1 | flags:u8 (bit 0: delta) | sequence:uleb128

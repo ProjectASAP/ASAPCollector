@@ -16,7 +16,7 @@
 //!
 //! Series: a metric's series is its Prometheus label set, the labels
 //! ASAPQuery-backend gives the same points on its raw path
-//! ([`crate::prometheus_labels::series_labels`]: `service.name` is `job`,
+//! ([`asap_collector_contract::prometheus_labels`]: `service.name` is `job`,
 //! `http.method` is `http_method`, an empty attribute is no label, a
 //! resource attribute is no label unless promoted). Points whose attributes
 //! give one label set are one series, with one state per view and window
@@ -37,10 +37,9 @@
 //! processor's idle timer). Closing a window ends its run's streams; the run
 //! seals its states, each encoded into a [`SketchEnvelope`] carrying the
 //! view's identity, the series' attributes and the window: a sketch as its
-//! ASAPv1 bytes, an exact accumulator (`Sum`, `Count`, `Min`, `Max`) as a
-//! format version byte ([`EXACT_STATE_FORMAT_VERSION`]), a kind byte (0
-//! `Sum`, 1 `Count`, 2 `Min`, 3 `Max`), then the executor's view layout of
-//! it (`StateColumn::view_bytes`, its fixed-width
+//! ASAPv1 bytes, an exact accumulator (`Sum`, `Count`, `Min`, `Max`) as
+//! the header of `asap_collector_contract::exact_state`, then the executor's
+//! view layout of it (`StateColumn::view_bytes`, its fixed-width
 //! little-endian record, e.g. a `Sum`'s sum, compensation and whether it saw
 //! a sample), the bytes ASAPQuery-backend keeps for the state it builds of
 //! the same view. A sketch's state counts its samples; an exact state's
@@ -112,20 +111,17 @@ use futures::StreamExt;
 use super::codec::ScalarPoint;
 use super::config::SKETCH_TYPES;
 use super::planner_views::{CollectorView, PlannerViews};
-use crate::envelope::{Lineage, SketchEnvelope, SketchType, ViewIdentity};
+use crate::envelope::{SketchEnvelope, SketchType, ViewIdentity};
 use crate::matchers::write_series_key;
 use crate::observation::{KeyValue, Observation, ObservationValueKind, SourceDescriptor};
-use crate::prometheus_labels::series_labels;
 use crate::window::window_end_ms;
+use asap_collector_contract::exact_state::frame_exact_state;
+use asap_collector_contract::prometheus_labels::ResourceLabels;
+use asap_collector_contract::Lineage;
 
 /// The memory one window's run may hold (its states and queued batches)
 /// before the executor fails it; well above 100,000 series of a 5 s DDSketch.
 const RUN_MEMORY_LIMIT_BYTES: usize = 1 << 30;
-
-/// The first byte of an exact state's payload: the version of its format,
-/// `[version][kind][the executor's view-layout record]`. A reader refuses a
-/// payload of another version.
-pub const EXACT_STATE_FORMAT_VERSION: u8 = 1;
 
 /// An OTLP delta point's temporality, as `asap_sketches` stamps its states.
 const DELTA_TEMPORALITY: i32 = 1;
@@ -675,7 +671,7 @@ impl SourceMetric {
         source: &Arc<SourceDescriptor>,
     ) -> u32 {
         let prometheus_labels =
-            series_labels(resource_labels, labels, &self.promote_resource_attributes);
+            prometheus_labels(resource_labels, labels, &self.promote_resource_attributes);
         write_series_key(&mut self.key, 0, &[], &prometheus_labels, &[]);
         if let Some(&id) = self.ids.get(self.key.as_str()) {
             return id;
@@ -1189,6 +1185,23 @@ fn encode(
     Ok(())
 }
 
+/// A series' Prometheus label set (without `__name__`) from its resource
+/// and point attributes, sorted by name.
+fn prometheus_labels(
+    resource_labels: &[KeyValue],
+    labels: &[KeyValue],
+    promote_resource_attributes: &[String],
+) -> Vec<KeyValue> {
+    fn pairs(kvs: &[KeyValue]) -> impl Iterator<Item = (&str, &str)> {
+        kvs.iter().map(|kv| (kv.key.as_str(), kv.value.as_str()))
+    }
+    ResourceLabels::new(pairs(resource_labels), promote_resource_attributes)
+        .series_labels(pairs(labels))
+        .into_iter()
+        .map(|(key, value)| KeyValue { key, value })
+        .collect()
+}
+
 /// Which values the summary of `view` (a node of `dag`) takes, as a key:
 /// views share a run group, and so every sample, only when their keys are
 /// equal. An exact `Sum`, `Count`, `Min` or `Max` takes every value but a
@@ -1237,8 +1250,8 @@ fn random_epoch() -> u64 {
 
 /// State `index` of `states` as the bytes the collector sends, and the
 /// samples it holds when the state counts them: a sketch's ASAPv1 bytes and
-/// count; for an exact state, `[EXACT_STATE_FORMAT_VERSION][kind]`
-/// ([`exact_kind_code`]) then its view layout (`StateColumn::view_bytes`,
+/// count; for an exact state, its header ([`frame_exact_state`]) then its
+/// view layout (`StateColumn::view_bytes`,
 /// the bytes ASAPQuery-backend stores the state as), and `None`.
 fn state_bytes(
     summary: SummaryFamily,
@@ -1251,32 +1264,16 @@ fn state_bytes(
             Ok((bytes, Some(count)))
         }
         SummaryFamily::Exact(kind) => {
-            let code = exact_kind_code(kind).ok_or_else(|| {
+            let bytes = states.view_bytes(index).ok_or_else(|| {
+                Error::Invalid(format!("an exact {kind:?} state has no view layout"))
+            })?;
+            let payload = frame_exact_state(kind, &bytes).ok_or_else(|| {
                 Error::Invalid(format!(
                     "the collector does not encode exact {kind:?} states"
                 ))
             })?;
-            let bytes = states.view_bytes(index).ok_or_else(|| {
-                Error::Invalid(format!("an exact {kind:?} state has no view layout"))
-            })?;
-            let mut payload = Vec::with_capacity(2 + bytes.len());
-            payload.extend_from_slice(&[EXACT_STATE_FORMAT_VERSION, code]);
-            payload.extend_from_slice(&bytes);
             Ok((payload, None))
         }
-    }
-}
-
-/// The kind byte of an exact state's payload: 0 `Sum`, 1 `Count`, 2 `Min`,
-/// 3 `Max`; `None` for a kind the collector does not build.
-fn exact_kind_code(kind: asap_executor::planner::summary_type::ExactKind) -> Option<u8> {
-    use asap_executor::planner::summary_type::ExactKind;
-    match kind {
-        ExactKind::Sum => Some(0),
-        ExactKind::Count => Some(1),
-        ExactKind::Min => Some(2),
-        ExactKind::Max => Some(3),
-        _ => None,
     }
 }
 
@@ -2140,11 +2137,7 @@ mod tests {
         assert_eq!(states.len(), 1, "{states:#?}");
         assert_eq!(states[0].count, 3);
         assert_eq!(
-            crate::prometheus_labels::series_labels(
-                &states[0].resource_labels,
-                &states[0].labels,
-                &[]
-            ),
+            prometheus_labels(&states[0].resource_labels, &states[0].labels, &[]),
             [KeyValue::new("a_b", "x"), KeyValue::new("job", "j0")]
         );
         assert_eq!(states[0].lineage.unwrap().sequence, 0);
@@ -2608,12 +2601,7 @@ mod tests {
                 ExactKind::Max => 3,
                 other => panic!("{other:?}"),
             };
-            assert_eq!(
-                state.payload[..2],
-                [EXACT_STATE_FORMAT_VERSION, code],
-                "{kind:?}"
-            );
-            assert_eq!(EXACT_STATE_FORMAT_VERSION, 1);
+            assert_eq!(state.payload[..2], [1, code], "{kind:?}");
             // Four samples of 1.0: sum and count 4, min and max 1.
             let expected = match kind {
                 ExactKind::Sum | ExactKind::Count => 4.0,
@@ -2707,7 +2695,10 @@ mod tests {
                     (end - 5_000, end)
                 );
                 assert_eq!(state.count, count, "{kind:?} {end}");
-                let header = format!("01{:02x}", exact_kind_code(kind).unwrap());
+                let header = format!(
+                    "01{:02x}",
+                    asap_collector_contract::exact_state::exact_kind_byte(kind).unwrap()
+                );
                 assert_eq!(hex(&state.payload), header + &record, "{kind:?} {end}");
             }
         }
