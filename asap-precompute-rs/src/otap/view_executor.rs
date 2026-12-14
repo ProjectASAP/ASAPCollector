@@ -85,7 +85,7 @@ pub struct ViewExecutor {
     metrics: HashMap<String, SourceMetric, ahash::RandomState>,
     pool: LocalPool,
     /// Per view, in [`CollectorViews::views`] order.
-    counts: Vec<ViewCounts>,
+    counts: Vec<ViewSampleCounts>,
 }
 
 /// What one view did with the samples of its metric so far. The views of a
@@ -93,7 +93,7 @@ pub struct ViewExecutor {
 /// dropped or rejected for one is dropped or rejected for each; a value one
 /// view's summary refuses is rejected for that view's group only.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ViewCounts {
+pub struct ViewSampleCounts {
     /// Taken into one of the view's open windows, or, late, into a
     /// late state of its window.
     pub folded: u64,
@@ -164,8 +164,8 @@ struct Series {
 struct RefreshGroup {
     width_ms: u64,
     retention_ms: u64,
-    /// [`value_domain`] of every view of the group.
-    value_domain: String,
+    /// [`accepted_values_key`] of every view of the group.
+    accepted_values_key: String,
     /// The views' output nodes, in [`Self::views`] order.
     roots: Vec<u64>,
     views: Vec<GroupView>,
@@ -202,7 +202,7 @@ struct GroupView {
     sketch_type: SketchType,
     /// The executor's kernel for the view's summary, used only to check a
     /// value as the run will.
-    domain: Box<dyn AccumulatorUpdater>,
+    value_checker: Box<dyn AccumulatorUpdater>,
 }
 
 /// One `Scan` schema of a refresh group, read by `readers` `Scan` nodes.
@@ -299,18 +299,18 @@ impl ViewExecutor {
                     codes: Vec::new(),
                     promote_resource_attributes: Arc::from([]),
                 });
-            let value_domain = value_domain(view, &views.dag);
+            let accepted_values_key = accepted_values_key(view, &views.dag);
             let group = match metric.groups.iter().position(|g| {
                 g.width_ms == view.tumbling_window_width_ms
                     && g.retention_ms == view.retention_ms
-                    && g.value_domain == value_domain
+                    && g.accepted_values_key == accepted_values_key
             }) {
                 Some(group) => group,
                 None => {
                     metric.groups.push(RefreshGroup::new(
                         view.tumbling_window_width_ms,
                         view.retention_ms,
-                        value_domain,
+                        accepted_values_key,
                     ));
                     metric.groups.len() - 1
                 }
@@ -322,7 +322,7 @@ impl ViewExecutor {
             compiled,
             metrics,
             pool: LocalPool::new(),
-            counts: vec![ViewCounts::default(); views.views.len()],
+            counts: vec![ViewSampleCounts::default(); views.views.len()],
         })
     }
 
@@ -458,7 +458,7 @@ impl ViewExecutor {
 
     /// What each view did with its samples so far, in
     /// [`CollectorViews::views`] order.
-    pub fn counts(&self) -> &[ViewCounts] {
+    pub fn counts(&self) -> &[ViewSampleCounts] {
         &self.counts
     }
 
@@ -654,11 +654,11 @@ impl SourceMetric {
 }
 
 impl RefreshGroup {
-    fn new(width_ms: u64, retention_ms: u64, value_domain: String) -> Self {
+    fn new(width_ms: u64, retention_ms: u64, accepted_values_key: String) -> Self {
         Self {
             width_ms,
             retention_ms,
-            value_domain,
+            accepted_values_key,
             roots: Vec::new(),
             views: Vec::new(),
             scan_nodes: Vec::new(),
@@ -713,7 +713,7 @@ impl RefreshGroup {
         else {
             unreachable!("a loaded view is a SummaryTumblingWindowChain");
         };
-        let domain = create_planner_accumulator(summary_type, node.parameters.as_ref(), input)
+        let value_checker = create_planner_accumulator(summary_type, node.parameters.as_ref(), input)
             .map_err(|e| Error::Invalid(format!("node {}: {e}", view.identity.node_id)))?;
         self.roots.push(view.identity.node_id);
         self.views.push(GroupView {
@@ -722,7 +722,7 @@ impl RefreshGroup {
             output_metric_name: view.output_metric_name.clone(),
             summary: view.summary,
             sketch_type,
-            domain,
+            value_checker,
         });
         if self.scan_nodes.contains(&view.scan_node) {
             return Ok(());
@@ -742,13 +742,13 @@ impl RefreshGroup {
 
     /// Whether the group's views take `value`; a value one refuses would
     /// fail the window's whole run, which the group's views share. The views
-    /// of a group have one [`value_domain`], so they all take or all refuse
+    /// of a group have one [`accepted_values_key`], so they all take or all refuse
     /// it, and a value only a DDSketch refuses (e.g. `5e-324`) still
     /// reaches a `Sum` or KLL view of the same metric, in its own group.
     fn takes(&self, value: f64) -> bool {
         self.views
             .iter()
-            .all(|view| view.domain.validate_single_input(value).is_ok())
+            .all(|view| view.value_checker.validate_single_input(value).is_ok())
     }
 
     /// Whether a sample at `ts` is on time; an on-time sample closes every
@@ -1136,7 +1136,7 @@ fn prometheus_labels(
 /// stale marker (the executor's one rule for the four); any other summary
 /// takes what its type and parameters take (a DDSketch's range depends on
 /// its α).
-fn value_domain(view: &CollectorView, dag: &PhysicalASAPDAG) -> String {
+fn accepted_values_key(view: &CollectorView, dag: &PhysicalASAPDAG) -> String {
     use asap_types::summary_type::ExactKind;
     if let SummaryFamily::Exact(
         ExactKind::Sum | ExactKind::Count | ExactKind::Min | ExactKind::Max,
@@ -1606,7 +1606,7 @@ mod tests {
         windows.extend(states(emitted));
         assert_eq!(
             executor.counts(),
-            [ViewCounts {
+            [ViewSampleCounts {
                 folded: 6 * 8 * 3,
                 beyond_retention: 0,
                 rejected: 0
@@ -1954,7 +1954,7 @@ mod tests {
         assert_eq!(ends(&emitted.late_states), [(T + 75_000, 1)]);
         assert_eq!(
             executor.counts(),
-            [ViewCounts {
+            [ViewSampleCounts {
                 folded: 8,
                 beyond_retention: 2,
                 rejected: 0
@@ -1982,7 +1982,7 @@ mod tests {
         built.extend(states(executor.drain()));
         assert_eq!(
             executor.counts(),
-            [ViewCounts {
+            [ViewSampleCounts {
                 folded: samples.len() as u64,
                 beyond_retention: 0,
                 rejected: 3
@@ -2365,7 +2365,7 @@ mod tests {
         executor.observe(&hash);
         assert!(states(executor.flush()).is_empty());
         assert!(states(executor.drain()).is_empty());
-        assert_eq!(executor.counts(), [ViewCounts::default()]);
+        assert_eq!(executor.counts(), [ViewSampleCounts::default()]);
     }
 
     /// q01 with three more views of `data`: node 2, KLL k = 200 in 5 s
