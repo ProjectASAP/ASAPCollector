@@ -270,7 +270,12 @@ pub fn collector_capabilities() -> CollectorCapabilities {
             .into_iter()
             .map(compare_op)
             .collect(),
-        exact_accumulators: vec![ExactKind::Sum, ExactKind::Count, ExactKind::Min, ExactKind::Max],
+        exact_accumulators: vec![
+            ExactKind::Sum,
+            ExactKind::Count,
+            ExactKind::Min,
+            ExactKind::Max,
+        ],
         operators: vec![
             OperatorCapability {
                 kind: OperatorKind::Scan,

@@ -114,8 +114,8 @@ use super::config::SKETCH_TYPES;
 use super::planner_views::{CollectorView, PlannerViews};
 use crate::envelope::{Lineage, SketchEnvelope, SketchType, ViewIdentity};
 use crate::matchers::write_series_key;
-use crate::prometheus_labels::series_labels;
 use crate::observation::{KeyValue, Observation, ObservationValueKind, SourceDescriptor};
+use crate::prometheus_labels::series_labels;
 use crate::window::window_end_ms;
 
 /// The memory one window's run may hold (its states and queued batches)
@@ -1252,7 +1252,9 @@ fn state_bytes(
         }
         SummaryFamily::Exact(kind) => {
             let code = exact_kind_code(kind).ok_or_else(|| {
-                Error::Invalid(format!("the collector does not encode exact {kind:?} states"))
+                Error::Invalid(format!(
+                    "the collector does not encode exact {kind:?} states"
+                ))
             })?;
             let bytes = states.view_bytes(index).ok_or_else(|| {
                 Error::Invalid(format!("an exact {kind:?} state has no view layout"))
@@ -2160,7 +2162,10 @@ mod tests {
         edge["consumer"] = 100.into();
         file["dag"]["nodes"].as_array_mut().unwrap().push(node);
         file["dag"]["edges"].as_array_mut().unwrap().push(edge);
-        file["dag"]["roots"].as_array_mut().unwrap().push(100.into());
+        file["dag"]["roots"]
+            .as_array_mut()
+            .unwrap()
+            .push(100.into());
         file["outputs"].as_array_mut().unwrap().push(100.into());
         file.to_string()
     }
@@ -2367,8 +2372,8 @@ mod tests {
             (none, &[("ab", "c")]),
             (none, &[("a", "bc")]),
             (none, &[("a", "b"), ("c", "d")]),
-            (&[("a", "b")], none),
-            (&[("a", "b")], &[("a", "b")]),
+            (&[("service.name", "b")], none),
+            (&[("service.name", "b")], &[("a", "b")]),
             (none, &[("a", "b")]),
             (none, &[("a", "b;c=d")]),
             (none, &[("a", "b;c=d;")]),
@@ -2439,9 +2444,10 @@ mod tests {
     }
 
     /// q01 with three more views of `data`: node 2, KLL k = 200 in 5 s
-    /// windows (the same run group, reading the shared `Scan` once), node 3,
-    /// DDSketch α 0.01 in 10 s windows (its own runs), and node 5 over a
-    /// second `Scan` of the same schema. Each view's states are the
+    /// windows (its own run group: a KLL takes values q01's DDSketch
+    /// refuses), node 3, DDSketch α 0.01 in 10 s windows (its own runs), and
+    /// node 5, q01's DDSketch over a second `Scan` of the same schema (q01's
+    /// group, reading the shared `Scan` once). Each view's states are the
     /// executor's own build of that view alone.
     #[test]
     fn several_views_of_one_metric_share_its_batches() {
@@ -2466,13 +2472,13 @@ mod tests {
             file["dag"]["edges"].as_array_mut().unwrap().push(edge);
         }
         // Node 4: a second Scan of `data`, of the same schema as node 0;
-        // node 5: DDSketch α 0.02 in 5 s windows over it.
+        // node 5: DDSketch α 0.05 in 5 s windows over it.
         let mut scan = file["dag"]["nodes"][0].clone();
         scan["id"] = 4.into();
         let mut over_scan = file["dag"]["nodes"][1].clone();
         over_scan["id"] = 5.into();
         over_scan["payload"]["ASAP"]["SummaryTumblingWindowChain"]["child"] = 4.into();
-        over_scan["parameters"] = serde_json::json!({"DDSketch": {"alpha": 0.02}});
+        over_scan["parameters"] = serde_json::json!({"DDSketch": {"alpha": 0.05}});
         file["dag"]["nodes"]
             .as_array_mut()
             .unwrap()
@@ -2488,8 +2494,9 @@ mod tests {
         let views = super::super::planner_views::parse(&file).expect("four views load");
         let executor = ViewExecutor::new(&views).unwrap();
         let groups = &executor.metrics["data"].groups;
-        assert_eq!(groups.len(), 2, "5 s and 10 s");
-        assert_eq!(groups[0].roots, [1, 2, 5]);
+        assert_eq!(groups.len(), 3, "5 s DDSketch, 5 s KLL, 10 s");
+        assert_eq!(groups[0].roots, [1, 5]);
+        assert_eq!(groups[1].roots, [2]);
         assert_eq!(groups[0].scans.len(), 1, "nodes 0 and 4 have one schema");
         assert_eq!(groups[0].scans[0].readers, 2, "node 0 once, node 4 once");
 
@@ -2601,10 +2608,24 @@ mod tests {
                 ExactKind::Max => 3,
                 other => panic!("{other:?}"),
             };
-            assert_eq!(state.payload[..2], [EXACT_STATE_FORMAT_VERSION, code], "{kind:?}");
+            assert_eq!(
+                state.payload[..2],
+                [EXACT_STATE_FORMAT_VERSION, code],
+                "{kind:?}"
+            );
             assert_eq!(EXACT_STATE_FORMAT_VERSION, 1);
-            let expected = if kind == ExactKind::Count { 4.0 } else if kind == ExactKind::Sum { 4.0 } else { 1.0 };
-            assert_eq!(exact_value(kind, &state.payload[2..]), Some(expected), "{kind:?}");
+            let expected = if kind == ExactKind::Count {
+                4.0
+            } else if kind == ExactKind::Sum {
+                4.0
+            } else {
+                1.0
+            };
+            assert_eq!(
+                exact_value(kind, &state.payload[2..]),
+                Some(expected),
+                "{kind:?}"
+            );
         }
     }
 
