@@ -353,8 +353,8 @@ OTAP structure, not the `sketch.*` carrier above:
 | Dictionary | Resource, Scope and point attributes | the same, as received (no `sketch.*` Resource attributes, no `sketch.series_id`) |
 | Record | `time_unix_nano` + value | Summary point: window `(start_time_unix_nano, time_unix_nano]`, `count`, point attribute `asap.state`: the state's ASAPv1 bytes behind its sequence frame (below) |
 
-The state sequence of one (view, series, window) is the records one collector instance (its collector
-instance id) sends for one (view, series, window): a full with sequence 0, then
+The state sequence of one (view, series, window) is the records one collector
+instance (its collector instance id) sends for it: a full with sequence 0, then
 deltas `n ≥ 1` on base `n − 1`, each the state of the samples folded since
 the previous record (an open-window emission with the processor's
 `open_window_emit_interval_ms`, the close, a late state). ASAPQuery-backend
@@ -402,8 +402,9 @@ state (`otlp-body.pb`).
   resource attribute is no label unless `collector-views.json`'s
   `promote_resource_attributes` names it). Points whose attributes give one
   label set are one series, with one state per view and window and one
-  state sequence. Each series is interned to a dense id, reused once every window
-  holding it has closed. `$promql_series_identity` carries the id as decimal
+  state sequence. Each series is interned to a dense id, freed for reuse once
+  the window after its last one has closed (so a series seen every window
+  is interned once). `$promql_series_identity` carries the id as decimal
   text (a collector view is a leaf chain, which only groups by it); label
   columns read a missing label as `""`, as the executor's PromQL columns do.
 - **Closing.** Windows close as `asap_sketches` closes them
