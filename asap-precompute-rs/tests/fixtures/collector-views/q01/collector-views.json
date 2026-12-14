@@ -4,6 +4,7 @@
   "backend_reads_raw": {
     "data": false
   },
+  "window_close_delay_ms": 6000,
   "dag": {
     "nodes": [
       {

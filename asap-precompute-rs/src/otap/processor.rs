@@ -225,20 +225,22 @@ const fn default_transmit_sketch() -> bool {
     true
 }
 
-/// How long after a tumbling window's end the idle timer waits before closing it.
-pub(crate) const IDLE_CLOSE_GRACE: Duration = Duration::from_secs(5);
+/// How long after a tumbling window's end the idle timer waits before closing
+/// it: for points of the window still queued upstream (e.g. on a contended
+/// host).
+pub(crate) const QUEUED_POINTS_WAIT: Duration = Duration::from_secs(5);
 
 /// The longest period of a tumbling-window timer (`asap_sketches` and
 /// `collector_views`): a tick closes the windows of idle series.
 pub(crate) const MAX_TUMBLING_TIMER_PERIOD: Duration = Duration::from_secs(1);
 
 /// The longest time after a tumbling window's end before it is emitted:
-/// the idle-close grace plus the longest timer period. Declared as the
+/// the queued-points wait plus the longest timer period. Declared as the
 /// capabilities' `window_close_delay_ms`.
 pub(crate) const WINDOW_CLOSE_DELAY: Duration =
-    IDLE_CLOSE_GRACE.saturating_add(MAX_TUMBLING_TIMER_PERIOD);
+    QUEUED_POINTS_WAIT.saturating_add(MAX_TUMBLING_TIMER_PERIOD);
 
-/// Idle tumbling windows close within `IDLE_CLOSE_GRACE` plus a timer
+/// Idle tumbling windows close within `QUEUED_POINTS_WAIT` plus a timer
 /// period of their end; sliding windows emit once per slide.
 pub(crate) fn timer_period(config: &PluginConfig) -> Duration {
     if config.window_slide.is_zero() {
@@ -391,8 +393,8 @@ impl AsapSketchesProcessor {
 
     /// The `now_ms` handed to `Precompute::tick`. Data crossing a boundary
     /// closes a tumbling window on time; the wall clock only closes windows
-    /// of idle streams, so it waits a grace for points still queued upstream
-    /// (e.g. on a contended host).
+    /// of idle streams, so it waits [`QUEUED_POINTS_WAIT`] for points still
+    /// queued upstream.
     fn idle_close_now_ms(&self) -> u64 {
         if self.plugin_config.window_slide.is_zero() {
             tumbling_idle_close_now_ms()
@@ -594,9 +596,9 @@ impl local::Processor<OtapPdata> for AsapSketchesProcessor {
 }
 
 /// The `now_ms` an idle timer closes tumbling windows at: the wall clock
-/// less [`IDLE_CLOSE_GRACE`], for points still queued upstream.
+/// less [`QUEUED_POINTS_WAIT`], for points still queued upstream.
 pub(crate) fn tumbling_idle_close_now_ms() -> u64 {
-    asap_wall_clock_ms().saturating_sub(IDLE_CLOSE_GRACE.as_millis() as u64)
+    asap_wall_clock_ms().saturating_sub(QUEUED_POINTS_WAIT.as_millis() as u64)
 }
 
 /// Current wall-clock timestamp in milliseconds.

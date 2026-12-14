@@ -430,7 +430,7 @@ impl ViewExecutor {
 
     /// Like [`Self::flush`], then closes every window ending before the
     /// window holding `now_ms` (the processor's idle timer, `now_ms` already
-    /// less its grace) and every late run.
+    /// less the queued-points wait) and every late run.
     pub fn close_idle(&mut self, now_ms: u64) -> Emitted {
         let mut emitted = Emitted::default();
         self.send(&mut emitted);

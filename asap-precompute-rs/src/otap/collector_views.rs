@@ -10,7 +10,7 @@
 //! fails start-up. Each received message is acknowledged and its points of
 //! the views' metrics are built; other points are ignored. A window closes
 //! when a later sample of its metric passes it, or on the idle timer once the
-//! wall clock is the processor's idle-close grace past its end, as
+//! wall clock is the processor's queued-points wait past its end, as
 //! `asap_sketches` closes its tumbling windows; shutdown closes every open
 //! window. A late sample of a window still within the view's retention goes
 //! into a late state of that window, sent at the next timer tick (or

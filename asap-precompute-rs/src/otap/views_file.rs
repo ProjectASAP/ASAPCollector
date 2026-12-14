@@ -726,12 +726,13 @@ mod tests {
         ));
     }
 
-    /// ASAPQuery-backend's control plane copies the collector's
-    /// `window_close_delay_ms` into the file: it loads, and is ignored.
+    /// `window_close_delay_ms` is required: a file without it is refused.
     #[test]
-    fn a_file_with_the_window_close_delay_loads() {
-        let text = q01_with(|f| f["window_close_delay_ms"] = 6000.into());
-        assert_eq!(parse(&text).expect("loads").views.len(), 1);
+    fn a_file_without_the_window_close_delay_is_refused() {
+        let text = q01_with(|f| {
+            f.as_object_mut().unwrap().remove("window_close_delay_ms");
+        });
+        assert!(matches!(parse(&text), Err(CollectorViewsError::Parse(_))));
     }
 
     #[test]
