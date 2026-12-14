@@ -86,12 +86,12 @@ pub struct CollectorViewsConfig {
     pub promote_resource_attributes: Vec<String>,
 }
 
-/// The view a metric set counts for: its output metric, e.g.
-/// `data.asap_view.1`.
+/// The view a metric set counts for: its node id in the installed plan
+/// (`asap.node_id`), as decimal text, e.g. `1`.
 #[attribute_set(item, registration)]
 #[derive(Debug, Clone)]
 struct ViewAttributes {
-    view: String,
+    node_id: String,
 }
 
 /// What the processor did with one view's samples and states.
@@ -277,7 +277,7 @@ fn create(
             ViewMetrics::register(
                 pipeline_ctx,
                 &ViewAttributes {
-                    view: view.output_metric_name.clone(),
+                    node_id: view.identity.node_id.to_string(),
                 },
             )
         })
@@ -382,7 +382,7 @@ pub(crate) mod tests {
         )
     }
 
-    /// The counters of metric set `set` in `registry`, by the set's `view`
+    /// The counters of metric set `set` in `registry`, by the set's `node_id`
     /// attribute (empty without one) and counter name.
     pub(crate) fn counters(
         registry: &TelemetryRegistryHandle,
@@ -394,13 +394,13 @@ pub(crate) mod tests {
                 if desc.name != set {
                     return;
                 }
-                let view = attributes
+                let node_id = attributes
                     .iter()
-                    .find(|(key, _)| *key == "view")
+                    .find(|(key, _)| *key == "node_id")
                     .map_or("", |(_, value)| value);
                 for (field, value) in values {
                     if let MetricValue::U64(value) = value {
-                        *out.entry((view.to_string(), field.name.to_string()))
+                        *out.entry((node_id.to_string(), field.name.to_string()))
                             .or_default() += value;
                     }
                 }
@@ -468,7 +468,7 @@ pub(crate) mod tests {
             .validate(|_| async {
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await
             });
-        let view = "data.asap_view.1".to_string();
+        let node_id = "1".to_string();
         let expected: BTreeMap<_, _> = [
             ("samples.folded", 8),
             ("samples.beyond_retention", 1),
@@ -478,7 +478,7 @@ pub(crate) mod tests {
             ("states.delta", 1),
         ]
         .into_iter()
-        .map(|(name, value)| ((view.clone(), name.to_string()), value))
+        .map(|(name, value)| ((node_id.clone(), name.to_string()), value))
         .collect();
         assert_eq!(counters(&registry, "processor.collector_views"), expected);
     }
