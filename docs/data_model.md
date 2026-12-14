@@ -404,7 +404,7 @@ state (`otlp-body.pb`).
 - **Closing.** Windows close as `asap_sketches` closes them
   (`window::WindowState`): a sample closes every window of its group ending
   before its own window starts, and the idle timer every window ending
-  before the window holding `now - grace`. A closed window's run emits its
+  before the window holding `now - 5 s` (the wait for points still queued upstream). A closed window's run emits its
   states: a sketch as its ASAPv1 bytes, an exact `Sum`/`Count`/`Min`/`Max`
   as `[1][kind]` (`asap_collector_contract::exact_state`) then the
   executor's view-layout record (`StateColumn::view_bytes`).

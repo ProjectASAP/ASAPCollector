@@ -21,10 +21,11 @@ pub struct CollectorViewsFile {
     /// samples of the metrics marked `false`.
     pub backend_reads_raw: BTreeMap<String, bool>,
     /// The collector's declared `window_close_delay_ms`
-    /// ([`crate::CollectorCapabilities`]), copied for the data plane's idle
-    /// close; the collector does not read it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub window_close_delay_ms: Option<u64>,
+    /// ([`crate::CollectorCapabilities`]): the longest time after a
+    /// window's end before the collector emits it. A receiver waits at
+    /// least this long after a window's end before it closes a window the
+    /// collector builds; the collector does not read it.
+    pub window_close_delay_ms: u64,
     /// The collector sub-DAG, nodes and edges as in the installed plan. Its
     /// `roots` are the collector views, whose states leave the collector.
     pub dag: PhysicalASAPDAG,

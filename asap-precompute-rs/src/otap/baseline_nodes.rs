@@ -84,7 +84,7 @@ use super::answer_nodes::{
     observations, send_gauges, series_key, stage_timing, upstream_timing, RecentWindows,
 };
 use super::codec::{decode_each, OtapSketchEncoder};
-use super::processor::IDLE_CLOSE_GRACE;
+use super::processor::QUEUED_POINTS_WAIT;
 use crate::answers::{
     exact_answers, gauge, ks_distance, topk_of, CardinalityClassifier, CardinalityRules,
     DriftRules, DriftTracker, Event, ExactWindow, NoveltyTracker,
@@ -328,7 +328,7 @@ impl local::Processor<OtapPdata> for ExactBranch {
             }
             Message::Control(NodeControlMsg::TimerTick { .. }) => {
                 // Windows ending before now - grace, as the sketch pipeline.
-                self.close(now_ms().saturating_sub(IDLE_CLOSE_GRACE.as_millis() as u64 + 1))
+                self.close(now_ms().saturating_sub(QUEUED_POINTS_WAIT.as_millis() as u64 + 1))
             }
             Message::Control(NodeControlMsg::Shutdown { .. }) => self.close(u64::MAX),
             _ => Vec::new(),
