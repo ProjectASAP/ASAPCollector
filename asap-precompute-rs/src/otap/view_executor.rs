@@ -2152,6 +2152,26 @@ mod tests {
         assert_eq!(labels, ["l1", "l2"]);
     }
 
+    /// A series whose next sample arrives in a later request of the next
+    /// window keeps its id: closing a window evicts only the series absent
+    /// for a whole window after their last one, so a steady series is
+    /// interned (and its labels translated) once.
+    #[test]
+    fn a_series_seen_every_window_keeps_its_id() {
+        let views = super::super::views_file::parse(Q01).unwrap();
+        let mut executor = ViewExecutor::new(&views).unwrap();
+        executor.observe(&sample(0, T - 1_000, 1.0));
+        executor.observe(&sample(1, T - 1_000, 2.0));
+        states(executor.flush());
+        // Series 0 first in the next window closes the window ending at T;
+        // series 1 arrives in a later request of the same window.
+        executor.observe(&sample(0, T + 1_000, 3.0));
+        states(executor.flush());
+        assert!(executor.metrics["data"].free_ids.is_empty(), "none evicted");
+        executor.observe(&sample(1, T + 2_000, 4.0));
+        assert_eq!(states(executor.drain()).len(), 2);
+    }
+
     /// Hashes everything to 0 (see [`IdentityHasher`]).
     #[derive(Default)]
     pub(super) struct CollidingHasher;
