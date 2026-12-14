@@ -112,6 +112,11 @@ use crate::window::window_end_ms;
 /// before the executor fails it; well above 100,000 series of a 5 s DDSketch.
 const RUN_MEMORY_LIMIT_BYTES: usize = 1 << 30;
 
+/// The first byte of an exact state's payload: the version of its format,
+/// `[version][kind][the executor's view-layout record]`. A reader refuses a
+/// payload of another version.
+pub const EXACT_STATE_FORMAT_VERSION: u8 = 1;
+
 /// An OTLP delta point's temporality, as `asap_sketches` stamps its states.
 const DELTA_TEMPORALITY: i32 = 1;
 
@@ -1964,6 +1969,144 @@ mod tests {
         assert_eq!(bytes_of(&built, 1), executor_build(Q01, 1, &samples));
     }
 
+    /// `Q01_LABELS` with its `region` predicate renamed to label `name`
+    /// matching `value`: `data{<name>="<value>", service!="s1"}`.
+    fn q01_labels_on(name: &str, value: &str) -> String {
+        Q01_LABELS
+            .replace("\"region\"", &format!("\"{name}\""))
+            .replace("\"r0\"", &format!("\"{value}\""))
+    }
+
+    /// The `label_0` values of `states`' series.
+    fn label_0s(states: &[SketchEnvelope]) -> Vec<String> {
+        let selected: std::collections::BTreeSet<String> = states
+            .iter()
+            .map(|s| {
+                s.labels
+                    .iter()
+                    .find(|kv| kv.key == "label_0")
+                    .unwrap()
+                    .value
+                    .clone()
+            })
+            .collect();
+        selected.into_iter().collect()
+    }
+
+    /// `data{job="j0", service!="s1"}`: `job` is the resource's
+    /// `service.name`, as the backend's raw path labels the series. Series
+    /// 0, 2 and 4 have `service.name` `j0` and `service` `s0`.
+    #[test]
+    fn a_job_predicate_selects_by_the_resources_service_name() {
+        let states = build(&q01_labels_on("job", "j0"), &samples(), 7);
+        assert_eq!(label_0s(&states), ["l0", "l2", "l4"]);
+    }
+
+    /// `data{deploy_region="r0", service!="s1"}` over points whose attribute
+    /// is `deploy.region`: the label is the attribute's Prometheus name.
+    #[test]
+    fn a_predicate_reads_the_attributes_prometheus_label_name() {
+        let samples: Vec<Observation> = samples()
+            .into_iter()
+            .map(|mut obs| {
+                for kv in &mut obs.labels {
+                    if kv.key == "region" {
+                        kv.key = "deploy.region".into();
+                    }
+                }
+                obs
+            })
+            .collect();
+        let states = build(&q01_labels_on("deploy_region", "r0"), &samples, 7);
+        assert_eq!(label_0s(&states), ["l0", "l3"]);
+    }
+
+    /// Points whose attributes differ only in ways Prometheus' translation
+    /// erases (`a.b` vs `a_b`, an empty attribute, a resource attribute that
+    /// is no label) are one series, as the backend keys them: one state per
+    /// window holding every sample, one lineage.
+    #[test]
+    fn points_with_one_prometheus_label_set_are_one_series() {
+        let point = |resource: Vec<KeyValue>, labels: Vec<KeyValue>, ts: u64, value: f64| {
+            let mut obs = sample(0, ts, value);
+            obs.resource_labels = resource;
+            obs.labels = labels;
+            obs
+        };
+        let job = || KeyValue::new("service.name", "j0");
+        let samples = [
+            point(vec![job()], vec![KeyValue::new("a.b", "x")], T - 3_000, 1.0),
+            point(vec![job()], vec![KeyValue::new("a_b", "x")], T - 2_000, 2.0),
+            point(
+                vec![job(), KeyValue::new("host.name", "h1")],
+                vec![KeyValue::new("a_b", "x"), KeyValue::new("empty", "")],
+                T - 1_000,
+                3.0,
+            ),
+        ];
+        let states = build(Q01, &samples, 1);
+        assert_eq!(states.len(), 1, "{states:#?}");
+        assert_eq!(states[0].count, 3);
+        assert_eq!(states[0].labels, [KeyValue::new("a_b", "x")]);
+        assert_eq!(states[0].lineage.unwrap().sequence, 0);
+    }
+
+    /// The exact fixture plus `Q01`'s DDSketch view (node 100) over the same
+    /// `Scan`: views of one metric, width and retention whose summaries take
+    /// different values.
+    fn mixed_file() -> String {
+        let mut file: serde_json::Value = serde_json::from_str(EXACT).unwrap();
+        let q01: serde_json::Value = serde_json::from_str(Q01).unwrap();
+        let mut node = q01["dag"]["nodes"][1].clone();
+        node["id"] = 100.into();
+        let mut edge = q01["dag"]["edges"][0].clone();
+        edge["consumer"] = 100.into();
+        file["dag"]["nodes"].as_array_mut().unwrap().push(node);
+        file["dag"]["edges"].as_array_mut().unwrap().push(edge);
+        file["dag"]["roots"].as_array_mut().unwrap().push(100.into());
+        file["outputs"].as_array_mut().unwrap().push(100.into());
+        file.to_string()
+    }
+
+    /// A value only the DDSketch refuses (NaN, +Inf, `5e-324`) is dropped
+    /// for the DDSketch view only: `Sum`, `Count`, `Min` and `Max` take it,
+    /// as PromQL's `*_over_time` do.
+    #[test]
+    fn a_value_one_sketch_refuses_is_dropped_for_that_view_only() {
+        let file = mixed_file();
+        let views = super::super::planner_views::parse(&file).expect("loads");
+        let mut executor = ViewExecutor::new(&views).unwrap();
+        for (ts, value) in [
+            (T - 4_000, 1.0),
+            (T - 3_000, f64::INFINITY),
+            (T - 2_000, 5e-324),
+            (T - 1_000, 2.0),
+        ] {
+            executor.observe(&sample(0, ts, value));
+        }
+        let built = states(executor.drain());
+        let count_of = |node: u64| {
+            let state = built
+                .iter()
+                .find(|s| s.view.as_ref().unwrap().node_id == node && s.window_end_ms == T)
+                .unwrap_or_else(|| panic!("no state of node {node}"));
+            state.count
+        };
+        assert_eq!(count_of(100), 2, "DDSketch drops +Inf and 5e-324");
+        for (kind, node) in exact_nodes() {
+            assert_eq!(count_of(node), 4, "{kind:?} takes every value");
+        }
+        let index = views
+            .views
+            .iter()
+            .position(|v| v.identity.node_id == 100)
+            .unwrap();
+        for (i, counts) in executor.counts().iter().enumerate() {
+            let rejected = if i == index { 2 } else { 0 };
+            assert_eq!(counts.rejected, rejected, "view {i}");
+        }
+    }
+
     /// A series is evicted once every window holding it has closed, and its
     /// id reused by the next new series; a series seen again is interned
     /// anew and its states keep its own attributes.
@@ -2340,6 +2483,31 @@ mod tests {
                 (word(0) == 1).then(|| f64::from_bits(word(1)))
             }
             other => panic!("{other:?}"),
+        }
+    }
+
+    /// Every exact state's payload is `[format version 1][kind]` then the
+    /// view-layout record, kind 0 `Sum`, 1 `Count`, 2 `Min`, 3 `Max`.
+    #[test]
+    fn exact_states_carry_the_format_version_and_kind() {
+        let samples: Vec<Observation> = (0..4).map(|i| sample(0, T - 1_000 * i, 1.0)).collect();
+        let states = build(EXACT, &samples, 1);
+        for (kind, node) in exact_nodes() {
+            let state = states
+                .iter()
+                .find(|s| s.view.as_ref().unwrap().node_id == node)
+                .unwrap();
+            let code = match kind {
+                ExactKind::Sum => 0,
+                ExactKind::Count => 1,
+                ExactKind::Min => 2,
+                ExactKind::Max => 3,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(state.payload[..2], [EXACT_STATE_FORMAT_VERSION, code], "{kind:?}");
+            assert_eq!(EXACT_STATE_FORMAT_VERSION, 1);
+            let expected = if kind == ExactKind::Count { 4.0 } else if kind == ExactKind::Sum { 4.0 } else { 1.0 };
+            assert_eq!(exact_value(kind, &state.payload[2..]), Some(expected), "{kind:?}");
         }
     }
 

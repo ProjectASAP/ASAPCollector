@@ -297,34 +297,35 @@ mod tests {
         assert_eq!(capabilities_json(), golden.trim_end());
     }
 
-    /// Every sketch the processor config accepts is in
-    /// `executor.supported_summaries` exactly once, under its planner name.
+    /// `executor.supported_summaries` lists exactly the sketches a
+    /// collector view builds (DDSketch and KLL, over the sample value), each
+    /// once under its planner name: a control plane that assigns a view of
+    /// any other sketch makes the collector refuse the whole
+    /// `collector-views.json`.
     #[test]
-    fn every_accepted_sketch_appears_once() {
-        use super::super::config::*;
-        let accepted = [
-            (SKETCH_TYPE_DDSKETCH, "DDSketch"),
-            (SKETCH_TYPE_KLL, "KLL"),
-            (SKETCH_TYPE_HLL, "HLL"),
-            (SKETCH_TYPE_COUNTSKETCH, "CountSketch"),
-            (SKETCH_TYPE_COUNTMINSKETCH, "CountMinSketch"),
-            (SKETCH_TYPE_COUNTMINSKETCH_HEAP, "CountMinSketchWithHeap"),
-        ];
+    fn supported_summaries_are_the_sketches_views_build() {
         let json: serde_json::Value = serde_json::from_str(&capabilities_json()).unwrap();
         let entries = json["executor"]["supported_summaries"].as_array().unwrap();
-        assert_eq!(entries.len(), accepted.len());
-        for (sketch_type, planner_name) in accepted {
-            resolve(&PluginConfig {
-                sketch_type: sketch_type.to_string(),
-                ..Default::default()
-            })
-            .expect("the processor accepts it");
-            let n = entries
-                .iter()
-                .filter(|e| e["summary"]["summary_type"] == planner_name)
-                .count();
-            assert_eq!(n, 1, "{planner_name}");
+        let names: Vec<&str> = entries
+            .iter()
+            .map(|e| e["summary"]["summary_type"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["DDSketch", "KLL"]);
+        for entry in entries {
+            assert_eq!(entry["input"], "value");
         }
+    }
+
+    /// `exact_accumulators` names the exact accumulators a collector view
+    /// builds, by `asap-types`' `ExactKind` serde names.
+    #[test]
+    fn exact_accumulators_are_listed_by_their_planner_names() {
+        let json: serde_json::Value = serde_json::from_str(&capabilities_json()).unwrap();
+        assert_eq!(json["capabilities_version"], 3);
+        assert_eq!(
+            json["exact_accumulators"],
+            serde_json::json!(["Sum", "Count", "Min", "Max"])
+        );
     }
 
     /// The KLL `k` bound is the planner's (both are `asap_sketchlib`'s cap).
@@ -355,6 +356,7 @@ mod tests {
             capabilities_version: u32,
             executor: Executor,
             predicate_ops: Vec<CompareOpKind>,
+            exact_accumulators: Vec<asap_types::summary_type::ExactKind>,
             operators: Vec<Operator>,
             placement: PlacementIn,
             window_close_delay_ms: u64,
@@ -419,10 +421,8 @@ mod tests {
 
         let loaded: Capabilities = serde_json::from_str(&capabilities_json()).unwrap();
         assert_eq!(loaded.capabilities_version, CAPABILITIES_VERSION);
-        assert_eq!(
-            loaded.executor.supported_summaries.len(),
-            SKETCH_TYPES.len()
-        );
+        assert_eq!(loaded.executor.supported_summaries.len(), 2);
+        assert_eq!(loaded.exact_accumulators.len(), 4);
         assert!(matches!(loaded.placement.partitioned_by, Partition::Series));
         assert_eq!(loaded.window_close_delay_ms, 6000);
     }
@@ -435,7 +435,6 @@ mod tests {
     fn exact_accumulators_are_in_the_printed_capabilities() {
         use asap_types::summary_type::{ExactKind, SummaryFamily};
         let json: serde_json::Value = serde_json::from_str(&capabilities_json()).unwrap();
-        assert_eq!(json["capabilities_version"], 2);
         let mut executor = json["executor"].clone();
         executor["supported_summaries"] = serde_json::Value::Null;
         let parsed: DeploymentCapabilities = serde_json::from_value(executor).unwrap();
@@ -512,10 +511,7 @@ mod tests {
             parsed,
             collector_capabilities().executor.deployment_capabilities()
         );
-        assert_eq!(
-            parsed.supported_summaries.unwrap().len(),
-            SKETCH_TYPES.len()
-        );
+        assert_eq!(parsed.supported_summaries.unwrap().len(), 2);
         assert!(!parsed.raw_data_retained);
     }
 }
