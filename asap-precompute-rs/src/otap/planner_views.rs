@@ -60,7 +60,7 @@ pub struct CollectorView {
     pub tumbling_window_width_ms: u64,
     /// The view node's `retention_ms`: how far back from the newest window
     /// the backend keeps the view's states, so how old a window a
-    /// correction state may still be merged into.
+    /// late state may still be merged into.
     pub retention_ms: u64,
 }
 

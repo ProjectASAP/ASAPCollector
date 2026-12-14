@@ -476,7 +476,7 @@ fn emitted_states(in_place: bool) -> Vec<MetricsData> {
     let mut take = |closed: asap_precompute_rs::otap::view_executor::Closed| {
         assert!(closed.failures.is_empty(), "{:?}", closed.failures);
         assert!(
-            closed.corrections.is_empty(),
+            closed.late_states.is_empty(),
             "on-time data has no late samples"
         );
         if closed.states.is_empty() {

@@ -13,7 +13,7 @@
 //! wall clock is the processor's idle-close grace past its end, as
 //! `asap_sketches` closes its tumbling windows; shutdown closes every open
 //! window. A late sample of a window still within the view's retention goes
-//! into a correction state of that window, sent at the next timer tick (or
+//! into a late state of that window, sent at the next timer tick (or
 //! shutdown) as the window's own state is; ASAPQuery-backend merges it into
 //! the committed window.
 //!
@@ -102,25 +102,25 @@ struct ViewAttributes {
 #[derive(Debug, Default, Clone)]
 struct ViewMetrics {
     /// Samples taken into the view's open windows, or, late, into a
-    /// correction of their window.
+    /// late state of their window.
     #[metric(name = "samples.folded", unit = "{sample}")]
     samples_folded: Counter<u64>,
     /// Late samples dropped because their window is beyond the view's
     /// retention.
     #[metric(name = "samples.beyond_retention", unit = "{sample}")]
     samples_beyond_retention: Counter<u64>,
-    /// Samples dropped because a sketch of the view's run group refuses the
+    /// Samples dropped because a sketch of the view's refresh group refuses the
     /// value (NaN, ±Inf, a DDSketch magnitude outside its range).
     #[metric(name = "samples.rejected", unit = "{sample}")]
     samples_rejected: Counter<u64>,
     /// Window states sent downstream at their window's close.
     #[metric(name = "states.emitted", unit = "{state}")]
     states_emitted: Counter<u64>,
-    /// Correction states (a closed window's late samples) sent downstream.
-    #[metric(name = "states.correction", unit = "{state}")]
-    states_correction: Counter<u64>,
+    /// Late states (a closed window's late samples) sent downstream.
+    #[metric(name = "states.late", unit = "{state}")]
+    states_late: Counter<u64>,
     /// States sent as deltas (number ≥ 1 in their state sequence): open-window
-    /// emissions after the first, closes after one, and corrections.
+    /// emissions after the first, closes after one, and late states.
     #[metric(name = "states.delta", unit = "{state}")]
     states_delta: Counter<u64>,
 }
@@ -141,7 +141,7 @@ struct CollectorViews {
 }
 
 impl CollectorViews {
-    /// Sends the closed windows' and corrections' states downstream as one
+    /// Sends the closed windows' states and the late states downstream as one
     /// message. A lost window, or states that do not encode, are logged and
     /// dropped, as `asap_sketches` drops a window it cannot encode.
     async fn emit(
@@ -156,7 +156,7 @@ impl CollectorViews {
         }
         let windows = closed.states.len();
         let mut states = closed.states;
-        states.extend(closed.corrections);
+        states.extend(closed.late_states);
         if states.is_empty() {
             return Ok(());
         }
@@ -169,7 +169,7 @@ impl CollectorViews {
                         if n < windows {
                             self.metrics[i].states_emitted.inc();
                         } else {
-                            self.metrics[i].states_correction.inc();
+                            self.metrics[i].states_late.inc();
                         }
                         if state.state_sequence.is_some_and(|l| l.sequence > 0) {
                             self.metrics[i].states_delta.inc();
@@ -414,9 +414,9 @@ pub(crate) mod tests {
     /// the next window, which closes it (three states), a late sample of it
     /// (within q01's 60 s retention) and one of the window ending 70 s
     /// before T (beyond it). The timer tick closes the next window and the
-    /// late sample's correction (one message, two states). The counters
+    /// late sample's late state (one message, two states). The counters
     /// report 8 folded, 1 beyond retention, 1 rejected, 4 window states and
-    /// 1 correction for q01's view.
+    /// 1 late state for q01's view.
     #[test]
     fn reports_per_view_counters() {
         let runtime = TestRuntime::new();
@@ -457,7 +457,7 @@ pub(crate) mod tests {
                 ctx.process(Message::Control(NodeControlMsg::TimerTick {}))
                     .await
                     .unwrap();
-                assert_eq!(ctx.drain_pdata().await.len(), 1, "window and correction");
+                assert_eq!(ctx.drain_pdata().await.len(), 1, "window and late state");
                 ctx.process(Message::Control(NodeControlMsg::CollectTelemetry {
                     metrics_reporter: reporter,
                 }))
@@ -474,7 +474,7 @@ pub(crate) mod tests {
             ("samples.beyond_retention", 1),
             ("samples.rejected", 1),
             ("states.emitted", 4),
-            ("states.correction", 1),
+            ("states.late", 1),
             ("states.delta", 1),
         ]
         .into_iter()

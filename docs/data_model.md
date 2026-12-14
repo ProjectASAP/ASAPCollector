@@ -357,7 +357,7 @@ The state sequence of one (view, series, window) is the records one collector in
 instance id) sends for one (view, series, window): a full with sequence 0, then
 deltas `n ≥ 1` on base `n − 1`, each the state of the samples folded since
 the previous record (an open-window emission with the processor's
-`open_window_emit_interval_ms`, the close, a correction). ASAPQuery-backend
+`open_window_emit_interval_ms`, the close, a late state). ASAPQuery-backend
 merges a delta only onto its exact base and drops duplicates by
 `(collector instance id, sequence)`; its `docs/design/collector-sketch-ingest.md` (section 8)
 defines the receiver rules.
@@ -386,8 +386,8 @@ state (`otlp-body.pb`).
 
 ### How the collector builds view states (`otap::view_executor`)
 
-- **Run groups.** Views of one source metric, tumbling width, retention and
-  value domain form a run group. Each open window `(end - width, end]` of a
+- **Refresh groups.** Views of one source metric, tumbling width, retention and
+  value domain form a refresh group. Each open window `(end - width, end]` of a
   group is one ASAPPlanner executor ingestion run over a stream `DataStore`;
   every received batch of points becomes one Arrow batch per `Scan` schema,
   sent to each open run it falls in. The executor re-applies the window
@@ -404,20 +404,20 @@ state (`otlp-body.pb`).
 - **Closing.** Windows close as `asap_sketches` closes them
   (`window::WindowState`): a sample closes every window of its group ending
   before its own window starts, and the idle timer every window ending
-  before the window holding `now - grace`. A closed window's run seals its
+  before the window holding `now - grace`. A closed window's run emits its
   states: a sketch as its ASAPv1 bytes, an exact `Sum`/`Count`/`Min`/`Max`
   as `[1][kind]` (`asap_collector_contract::exact_state`) then the
   executor's view-layout record (`StateColumn::view_bytes`).
 - **Late samples.** A sample of a closed window within the views'
   retention (counted back from the group's newest window) goes to a
-  correction run of that window, closed at the next idle tick or drain and
+  late run of that window, closed at the next idle tick or drain and
   encoded like the window's own state; beyond retention it is dropped. A
   value a view's kernel refuses (NaN, ±Inf, a DDSketch magnitude outside its
   range) is rejected. All three are counted per view.
-- **State sequences.** `emit_open` seals every open window's current run without
+- **State sequences.** `emit_open` emits every open window's current run so far without
   closing the window, so a window may be emitted several times (open, at
-  its close, in corrections), each emission holding the samples since the
-  previous one. Per run group, window and series the executor numbers them
+  its close, in late states), each emission holding the samples since the
+  previous one. Per refresh group, window and series the executor numbers them
   0, 1, 2, … within its collector instance id: 0 is a full, every later one a delta
   on the one before. A DDSketch delta is exactly the new samples' bucket
   counts; a KLL delta is a KLL of the new samples, which merges within the
