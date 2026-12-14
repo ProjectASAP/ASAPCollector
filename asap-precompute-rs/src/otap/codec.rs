@@ -69,17 +69,17 @@ use otel_arrow_dfe_pdata_views::views::metrics::{
 use otel_arrow_dfe_pdata_views::views::resource::ResourceView;
 
 use crate::config::{sketch_size_string, SketchParams};
-use crate::envelope::{StateEnvelope, SketchType, ViewIdentity};
+use crate::envelope::{SketchType, StateEnvelope, ViewIdentity};
 use crate::matchers::{attributes_key, series_key};
 use crate::observation::{KeyValue, Observation, ObservationValue, SourceDescriptor};
 
 use super::schema::{
-    ATTR_STATE, ATTR_SCHEMA_VERSION, ATTR_SERIES_ID, ATTR_SKETCH_SIZE, ATTR_SKETCH_TYPE,
+    ATTR_SCHEMA_VERSION, ATTR_SERIES_ID, ATTR_SKETCH_SIZE, ATTR_SKETCH_TYPE, ATTR_STATE,
     ATTR_WINDOW_END_MS, ATTR_WINDOW_START_MS, SERIES_SCOPE_NAME,
 };
 use asap_collector_contract::metadata::{
-    NODE_ID as META_NODE_ID, PLAN_ID as META_PLAN_ID, COLLECTOR_INSTANCE_ID as META_COLLECTOR_INSTANCE_ID,
-    VIEW_STATE_KEY as META_VIEW_STATE_KEY,
+    COLLECTOR_INSTANCE_ID as META_COLLECTOR_INSTANCE_ID, NODE_ID as META_NODE_ID,
+    PLAN_ID as META_PLAN_ID, VIEW_STATE_KEY as META_VIEW_STATE_KEY,
 };
 use asap_collector_contract::StateSequence;
 
@@ -541,7 +541,9 @@ impl<'v, 'a> MetricView for AsapMetricView<'v, 'a> {
         };
         let instance_id = row.state_sequence.map(|state_sequence| AsapAttribute {
             key: META_COLLECTOR_INSTANCE_ID,
-            value: AsapAnyValue::Str(&self.view.instance_ids[&state_sequence.collector_instance_id]),
+            value: AsapAnyValue::Str(
+                &self.view.instance_ids[&state_sequence.collector_instance_id],
+            ),
         });
         vec![
             AsapAttribute {
@@ -1988,9 +1990,7 @@ impl<S: PointSink> DecodeAccumulator<S> {
 
         let envelope_bytes = envelope_bytes
             .filter(|bytes| !bytes.is_empty())
-            .ok_or_else(|| {
-                CodecError::Decode("summary sketch is missing asap.state".into())
-            })?;
+            .ok_or_else(|| CodecError::Decode("summary sketch is missing asap.state".into()))?;
         let (state_sequence, payload) =
             decode_state_sequence(metric.collector_instance_id, envelope_bytes)?;
         let sketch_type = metric.sketch_type(inherited_schema)?;
@@ -2337,9 +2337,7 @@ mod tests {
         env.payload = vec![0xde, 0xad, 0xbe, 0xef];
 
         let error = encode_envelopes_to_pdata(&[env]).expect_err("invalid ASAPv1 must fail");
-        assert!(error
-            .to_string()
-            .contains("invalid KLLSketch asap.state"));
+        assert!(error.to_string().contains("invalid KLLSketch asap.state"));
     }
 
     #[test]
@@ -2793,7 +2791,11 @@ mod tests {
         assert!(error.contains("base"), "{error}");
         let error = refused(&|metric| set_envelope(metric, state.payload.clone()));
         assert!(error.contains("without a sequence frame"), "{error}");
-        let error = refused(&|metric| metric.metadata.retain(|kv| kv.key != "asap.collector_instance_id"));
+        let error = refused(&|metric| {
+            metric
+                .metadata
+                .retain(|kv| kv.key != "asap.collector_instance_id")
+        });
         assert!(error.contains("asap.collector_instance_id"), "{error}");
     }
 

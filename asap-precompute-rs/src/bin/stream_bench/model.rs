@@ -1,7 +1,7 @@
 //! Count-aligned windows for a fair streaming comparison. No wall-clock flush races.
 use super::profile::{self, Category};
 use asap_precompute_rs::{
-    envelope::{StateEnvelope, SketchType},
+    envelope::{SketchType, StateEnvelope},
     observation::{KeyValue, Observation},
     otap::codec::{decode_pdata_to_observations, encode_envelopes_to_pdata},
     precompute::{QuantileSketch, Sketch},

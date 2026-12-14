@@ -59,9 +59,9 @@ use otel_arrow_dfe_telemetry_macros::{attribute_set, metric_set};
 use serde::Deserialize;
 
 use super::codec::{decode_each_scalar, encode_envelopes_to_pdata};
-use super::views_file::load;
 use super::processor::{tumbling_idle_close_now_ms, MAX_TUMBLING_TIMER_PERIOD};
-use super::view_executor::{Emitted, ViewSampleCounts, ViewExecutor};
+use super::view_executor::{Emitted, ViewExecutor, ViewSampleCounts};
+use super::views_file::load;
 
 /// Registered URN.
 pub const COLLECTOR_VIEWS_URN: &str = "urn:asap:processor:collector_views";
@@ -91,6 +91,7 @@ pub struct CollectorViewsConfig {
 #[attribute_set(item, registration)]
 #[derive(Debug, Clone)]
 struct ViewAttributes {
+    #[attribute_key = "node_id"]
     node_id: String,
 }
 

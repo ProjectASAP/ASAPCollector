@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use asap_collector_contract::StateSequence;
 use asap_precompute_rs::otap::codec::{decode_each, decode_each_scalar, encode_envelopes_to_pdata};
-use asap_precompute_rs::otap::views_file;
 use asap_precompute_rs::otap::view_executor::ViewExecutor;
+use asap_precompute_rs::otap::views_file;
 use asap_sketchlib::DdSketch;
 use async_trait::async_trait;
 use linkme::distributed_slice;
@@ -473,16 +473,16 @@ fn emitted_states(in_place: bool) -> Vec<MetricsData> {
     let views = views_file::load(std::path::Path::new(FIXTURE)).unwrap();
     let mut executor = ViewExecutor::with_instance_id(&views, 42).unwrap();
     let mut emitted: Vec<MetricsData> = Vec::new();
-    let mut take = |emitted: asap_precompute_rs::otap::view_executor::Emitted| {
-        assert!(emitted.failures.is_empty(), "{:?}", emitted.failures);
+    let mut take = |batch: asap_precompute_rs::otap::view_executor::Emitted| {
+        assert!(batch.failures.is_empty(), "{:?}", batch.failures);
         assert!(
-            emitted.late_states.is_empty(),
+            batch.late_states.is_empty(),
             "on-time data has no late samples"
         );
-        if emitted.states.is_empty() {
+        if batch.states.is_empty() {
             return;
         }
-        let mut data = otlp(encode_envelopes_to_pdata(&emitted.states).unwrap());
+        let mut data = otlp(encode_envelopes_to_pdata(&batch.states).unwrap());
         strip_full_sequence_frame(&mut data, 42);
         emitted.push(data);
     };
@@ -572,7 +572,11 @@ fn strip_full_sequence_frame(data: &mut MetricsData, instance_id: u64) {
             assert_eq!(text(kv), Some(instance_id.to_string()));
             false
         });
-        assert_eq!(before, metric.metadata.len() + 1, "one collector instance id");
+        assert_eq!(
+            before,
+            metric.metadata.len() + 1,
+            "one collector instance id"
+        );
         let Some(Data::Summary(summary)) = &mut metric.data else {
             panic!("a collector view's state is a Summary point");
         };

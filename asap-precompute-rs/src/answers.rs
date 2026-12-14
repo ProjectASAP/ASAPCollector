@@ -22,7 +22,7 @@
 //!   overestimate is at most e/w * N with probability 1 - e^-depth.
 use std::collections::{HashMap, HashSet};
 
-use crate::envelope::{StateEnvelope, SketchType};
+use crate::envelope::{SketchType, StateEnvelope};
 use crate::observation::KeyValue;
 use crate::precompute::{CardinalitySketch, FrequencySketch, PrecomputeError, QuantileSketch};
 use crate::sketches::{CMSHeapWrapper, HLLWrapper, KLLWrapper};

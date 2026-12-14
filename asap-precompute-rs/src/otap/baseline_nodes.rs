@@ -89,7 +89,7 @@ use crate::answers::{
     exact_answers, gauge, ks_distance, topk_of, CardinalityClassifier, CardinalityRules,
     DriftRules, DriftTracker, Event, ExactWindow, NoveltyTracker,
 };
-use crate::envelope::{StateEnvelope, SketchType};
+use crate::envelope::{SketchType, StateEnvelope};
 use crate::matchers::ATTRIBUTE_KEY_LABEL;
 use crate::observation::{KeyValue, Observation, ObservationValueKind};
 use crate::window::window_end_ms;

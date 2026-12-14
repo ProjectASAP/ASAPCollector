@@ -8,7 +8,7 @@ use std::time::Duration;
 use thiserror::Error;
 
 use crate::config::{PrecomputeConfig, PrecomputeConfigSet};
-use crate::envelope::{StateEnvelope, SketchType};
+use crate::envelope::{SketchType, StateEnvelope};
 use crate::matchers::series_attrs;
 use crate::observation::{KeyValue, Observation, ObservationValueKind};
 use crate::window::{ClosedWindow, SeriesEntry, WindowState};
