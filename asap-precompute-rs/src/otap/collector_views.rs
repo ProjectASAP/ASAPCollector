@@ -61,7 +61,7 @@ use serde::Deserialize;
 use super::codec::{decode_each_scalar, encode_envelopes_to_pdata};
 use super::views_file::load;
 use super::processor::{tumbling_idle_close_now_ms, MAX_TUMBLING_TIMER_PERIOD};
-use super::view_executor::{Emitted, ViewCounts, ViewExecutor};
+use super::view_executor::{Emitted, ViewSampleCounts, ViewExecutor};
 
 /// Registered URN.
 pub const COLLECTOR_VIEWS_URN: &str = "urn:asap:processor:collector_views";
@@ -137,7 +137,7 @@ struct CollectorViewsProcessor {
     /// and the executor's counts as last reported.
     node_ids: Vec<u64>,
     metrics: Vec<MetricSet<ViewMetrics>>,
-    reported: Vec<ViewCounts>,
+    reported: Vec<ViewSampleCounts>,
 }
 
 impl CollectorViewsProcessor {
@@ -298,7 +298,7 @@ fn create(
         open_windows_emitted_at: std::time::Instant::now(),
         node_ids: views.views.iter().map(|v| v.identity.node_id).collect(),
         metrics,
-        reported: vec![ViewCounts::default(); views.views.len()],
+        reported: vec![ViewSampleCounts::default(); views.views.len()],
     })
 }
 
