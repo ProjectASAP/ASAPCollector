@@ -18,7 +18,7 @@
 use std::time::{Duration, Instant};
 
 use asap_precompute_rs::config::{AggregationMode, PrecomputeConfig, WindowSpec};
-use asap_precompute_rs::otap::planner_views;
+use asap_precompute_rs::otap::views_file;
 use asap_precompute_rs::otap::view_executor::ViewExecutor;
 use asap_precompute_rs::precompute::PrecomputeImpl;
 use asap_precompute_rs::sketches::ddsketch::{DDSketchObserver, DDSketchWrapper};
@@ -83,7 +83,7 @@ fn peak_rss_kb() -> u64 {
 fn run(views: &str, mode: &str, series: usize, rate: u64, seconds: u64) -> (Duration, usize) {
     let labels = labels(series);
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
-    let views = planner_views::parse(views).expect("views load");
+    let views = views_file::parse(views).expect("views load");
     // The `sketches` mode builds q01's view: one DDSketch view, 5 s windows.
     // The `executor` mode builds any views, e.g. the exact fixture's.
     if mode == "sketches" {

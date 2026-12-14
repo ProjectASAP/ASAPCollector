@@ -103,7 +103,7 @@ pub struct SketchEnvelope {
     /// Identifies which sketch algorithm produced `payload`.
     pub sketch_type: SketchType,
     /// The collector view this is a state of; `None` outside
-    /// `planner_views` (a sketch configured by hand).
+    /// `collector-views.json` (a sketch configured by hand).
     #[serde(default)]
     pub view: Option<Arc<ViewIdentity>>,
     /// Resource-scope attributes captured at observation time (for
@@ -159,7 +159,7 @@ pub struct SketchEnvelope {
     #[serde(default)]
     pub value: f64,
     /// A collector view state's place in its state sequence; `None` outside
-    /// `planner_views`.
+    /// `collector-views.json`.
     #[serde(default)]
     pub state_sequence: Option<StateSequence>,
 }

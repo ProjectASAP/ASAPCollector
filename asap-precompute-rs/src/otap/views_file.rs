@@ -36,7 +36,7 @@ use asap_collector_contract::CollectorViewsFile;
 /// `asap-types` this crate pins (`Cargo.toml`); bump the two together. The
 /// constant lives in the `asap-planner` crate, which the collector does not
 /// build.
-pub const PLANNER_WIRE_VERSION: u32 = 16;
+pub const INSTALLABLE_PLAN_WIRE_VERSION: u32 = 16;
 
 /// One checked collector view, in the planner's terms: what a window state
 /// of the collector must build, one state per series.
@@ -66,7 +66,7 @@ pub struct CollectorView {
 
 /// A loaded and checked `collector-views.json`.
 #[derive(Debug, Clone)]
-pub struct PlannerViews {
+pub struct CollectorViews {
     /// One per output, in `outputs` order.
     pub views: Vec<CollectorView>,
     /// The file's collector sub-DAG, which the executor compiles.
@@ -75,7 +75,7 @@ pub struct PlannerViews {
     pub backend_reads_raw: BTreeMap<String, bool>,
 }
 
-impl PlannerViews {
+impl CollectorViews {
     /// Whether the raw forward drops `metric`'s samples: the file marks it
     /// `false`. A metric the plan does not read is forwarded.
     pub fn drops_raw(&self, metric: &str) -> bool {
@@ -86,9 +86,9 @@ impl PlannerViews {
 /// Why `collector-views.json` cannot be loaded. Every variant is bad input:
 /// the file, or a plan the collector cannot execute.
 #[derive(Debug, thiserror::Error)]
-pub enum PlannerViewsError {
+pub enum CollectorViewsError {
     /// The file cannot be read.
-    #[error("planner_views {path}: {source}")]
+    #[error("collector_views {path}: {source}")]
     Read {
         /// The configured path.
         path: String,
@@ -96,28 +96,28 @@ pub enum PlannerViewsError {
         source: std::io::Error,
     },
     /// The file is not a collector-views file of this planner's serde.
-    #[error("planner_views: {0}")]
+    #[error("collector_views: {0}")]
     Parse(#[from] serde_json::Error),
     /// The file was written by a planner of another wire version.
-    #[error("planner_views: planner_wire_version {found}, but this collector reads {expected}")]
+    #[error("collector_views: installable_plan_wire_version {found}, but this collector reads {expected}")]
     WireVersion {
         /// The file's version.
         found: u32,
-        /// [`PLANNER_WIRE_VERSION`].
+        /// [`INSTALLABLE_PLAN_WIRE_VERSION`].
         expected: u32,
     },
     /// The sub-DAG is not a valid installable DAG.
-    #[error("planner_views: {0}")]
+    #[error("collector_views: {0}")]
     InvalidDag(#[from] InstallableDagError),
     /// An output is not a materialized view of the sub-DAG.
-    #[error("planner_views: output {node} is not a materialized view of the sub-DAG")]
+    #[error("collector_views: output {node} is not a materialized view of the sub-DAG")]
     OutputNotAView {
         /// The output's node id.
         node: PhysicalASAPNodeId,
     },
     /// A node, or one of its arguments, is outside the collector's
     /// capabilities.
-    #[error("planner_views: node {node}: {field}: {reason}")]
+    #[error("collector_views: node {node}: {field}: {reason}")]
     NotExecutable {
         /// The node's id.
         node: PhysicalASAPNodeId,
@@ -132,8 +132,8 @@ fn not_executable(
     node: PhysicalASAPNodeId,
     field: impl Into<String>,
     reason: impl Into<String>,
-) -> PlannerViewsError {
-    PlannerViewsError::NotExecutable {
+) -> CollectorViewsError {
+    CollectorViewsError::NotExecutable {
         node,
         field: field.into(),
         reason: reason.into(),
@@ -141,8 +141,8 @@ fn not_executable(
 }
 
 /// Reads and checks the file at `path` ([`parse`]).
-pub fn load(path: &Path) -> Result<PlannerViews, PlannerViewsError> {
-    let text = std::fs::read_to_string(path).map_err(|source| PlannerViewsError::Read {
+pub fn load(path: &Path) -> Result<CollectorViews, CollectorViewsError> {
+    let text = std::fs::read_to_string(path).map_err(|source| CollectorViewsError::Read {
         path: path.display().to_string(),
         source,
     })?;
@@ -151,19 +151,19 @@ pub fn load(path: &Path) -> Result<PlannerViews, PlannerViewsError> {
 
 /// Parses `collector-views.json` and reads each output into a
 /// [`CollectorView`], refusing what the collector cannot execute.
-pub fn parse(text: &str) -> Result<PlannerViews, PlannerViewsError> {
+pub fn parse(text: &str) -> Result<CollectorViews, CollectorViewsError> {
     // The version first: a file of another version may not parse as this one.
     #[derive(Deserialize)]
     struct Version {
-        planner_wire_version: u32,
+        installable_plan_wire_version: u32,
     }
     let Version {
-        planner_wire_version,
+        installable_plan_wire_version,
     } = serde_json::from_str(text)?;
-    if planner_wire_version != PLANNER_WIRE_VERSION {
-        return Err(PlannerViewsError::WireVersion {
-            found: planner_wire_version,
-            expected: PLANNER_WIRE_VERSION,
+    if installable_plan_wire_version != INSTALLABLE_PLAN_WIRE_VERSION {
+        return Err(CollectorViewsError::WireVersion {
+            found: installable_plan_wire_version,
+            expected: INSTALLABLE_PLAN_WIRE_VERSION,
         });
     }
     let file: CollectorViewsFile = serde_json::from_str(text)?;
@@ -179,7 +179,7 @@ pub fn parse(text: &str) -> Result<PlannerViews, PlannerViewsError> {
             let view = materialized
                 .iter()
                 .find(|view| view.node_id == output)
-                .ok_or(PlannerViewsError::OutputNotAView { node: output })?;
+                .ok_or(CollectorViewsError::OutputNotAView { node: output })?;
             let identity = ViewIdentity {
                 plan_id: file.plan_id.clone(),
                 node_id: output as u64,
@@ -194,7 +194,7 @@ pub fn parse(text: &str) -> Result<PlannerViews, PlannerViewsError> {
             )
         })
         .collect::<Result<_, _>>()?;
-    Ok(PlannerViews {
+    Ok(CollectorViews {
         views,
         dag: file.dag,
         backend_reads_raw: file.backend_reads_raw,
@@ -209,7 +209,7 @@ fn leaf_view(
     capabilities: &CollectorCapabilities,
     identity: ViewIdentity,
     retention_ms: u64,
-) -> Result<CollectorView, PlannerViewsError> {
+) -> Result<CollectorView, CollectorViewsError> {
     let id = chain.id;
     let operator = operator_capability(chain, capabilities)?;
     let Operator::ASAP(ASAPOp::SummaryTumblingWindowChain {
@@ -327,7 +327,7 @@ fn leaf_view(
 fn operator_capability<'c>(
     node: &PhysicalASAPDAGNode,
     capabilities: &'c CollectorCapabilities,
-) -> Result<&'c OperatorCapability, PlannerViewsError> {
+) -> Result<&'c OperatorCapability, CollectorViewsError> {
     let kind = OperatorKind::of(&node.payload);
     capabilities
         .operators
@@ -349,7 +349,7 @@ fn sketch(
     summary_type: &FieldDataType,
     input: &SummaryUpdate,
     capabilities: &CollectorCapabilities,
-) -> Result<SketchAlgorithm, PlannerViewsError> {
+) -> Result<SketchAlgorithm, CollectorViewsError> {
     let id = chain.id;
     let FieldDataType::Sketch(algorithm) = summary_type else {
         return Err(not_executable(
@@ -453,7 +453,7 @@ fn exact(
     kind: ExactKind,
     input: &SummaryUpdate,
     capabilities: &CollectorCapabilities,
-) -> Result<(), PlannerViewsError> {
+) -> Result<(), CollectorViewsError> {
     let id = chain.id;
     if *input != sample_value() {
         return Err(not_executable(
@@ -508,7 +508,7 @@ fn check_label_predicates(
     pred: &Predicate<PhysicalASAPNodeId>,
     schema: &Schema,
     capabilities: &CollectorCapabilities,
-) -> Result<(), PlannerViewsError> {
+) -> Result<(), CollectorViewsError> {
     let unsupported = |what: String| not_executable(node, field, what);
     let mut pending = vec![&pred.0];
     while let Some(expr) = pending.pop() {
@@ -595,7 +595,7 @@ mod tests {
 
     fn refused_field(text: &str) -> (PhysicalASAPNodeId, String) {
         match parse(text) {
-            Err(PlannerViewsError::NotExecutable { node, field, .. }) => (node, field),
+            Err(CollectorViewsError::NotExecutable { node, field, .. }) => (node, field),
             other => panic!("expected NotExecutable, got {other:?}"),
         }
     }
@@ -651,12 +651,12 @@ mod tests {
 
     #[test]
     fn another_wire_version_is_refused() {
-        let text = q01_with(|f| f["planner_wire_version"] = 15.into());
+        let text = q01_with(|f| f["installable_plan_wire_version"] = 15.into());
         assert!(matches!(
             parse(&text),
-            Err(PlannerViewsError::WireVersion {
+            Err(CollectorViewsError::WireVersion {
                 found: 15,
-                expected: PLANNER_WIRE_VERSION
+                expected: INSTALLABLE_PLAN_WIRE_VERSION
             })
         ));
     }
@@ -679,7 +679,7 @@ mod tests {
         let text = q01_with(|f| {
             chain(f)["parameters"] = serde_json::json!({"DDSketch": {"alpha": 1.5}});
         });
-        let Err(PlannerViewsError::NotExecutable {
+        let Err(CollectorViewsError::NotExecutable {
             node,
             field,
             reason,
@@ -712,7 +712,7 @@ mod tests {
         let text = q01_with(|f| f["outputs"] = serde_json::json!([0]));
         assert!(matches!(
             parse(&text),
-            Err(PlannerViewsError::OutputNotAView { node: 0 })
+            Err(CollectorViewsError::OutputNotAView { node: 0 })
         ));
     }
 
@@ -721,7 +721,7 @@ mod tests {
         let text = q01_with(|f| f["dag"]["roots"] = serde_json::json!([7]));
         assert!(matches!(
             parse(&text),
-            Err(PlannerViewsError::InvalidDag(_))
+            Err(CollectorViewsError::InvalidDag(_))
         ));
     }
 
@@ -736,7 +736,7 @@ mod tests {
     #[test]
     fn unknown_fields_are_refused() {
         let text = q01_with(|f| f["extra"] = 1.into());
-        assert!(matches!(parse(&text), Err(PlannerViewsError::Parse(_))));
+        assert!(matches!(parse(&text), Err(CollectorViewsError::Parse(_))));
     }
 
     const EXACT: &str =

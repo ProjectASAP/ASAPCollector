@@ -342,7 +342,7 @@ lookup key, never re-derived from `metric`/`labels`.
 
 The control plane describes the views of an installed ASAPPlanner plan that
 it assigns to the collector in `collector-views.json` (loaded and checked by
-`otap::planner_views`). The `collector_views` processor builds the views'
+`otap::views_file`). The `collector_views` processor builds the views'
 states on ASAPPlanner's executor (`otap::view_executor`), and `raw_forward`
 drops the metrics only views read. A view's state uses the received samples'
 OTAP structure, not the `sketch.*` carrier above:

@@ -6,7 +6,7 @@
 //! ([`super::codec`]).
 //!
 //! It loads the control plane's `collector-views.json`
-//! ([`super::planner_views::load`]); a file the collector cannot execute
+//! ([`super::views_file::load`]); a file the collector cannot execute
 //! fails start-up. Each received message is acknowledged and its points of
 //! the views' metrics are built; other points are ignored. A window closes
 //! when a later sample of its metric passes it, or on the idle timer once the
@@ -29,7 +29,7 @@
 //! collector_views:
 //!   type: urn:asap:processor:collector_views
 //!   config:
-//!     planner_views: /etc/asap/collector-views.json
+//!     collector_views: /etc/asap/collector-views.json
 //!     # optional; absent: windows are emitted at their close only
 //!     open_window_emit_interval_ms: 1000
 //! ```
@@ -59,7 +59,7 @@ use otel_arrow_dfe_telemetry_macros::{attribute_set, metric_set};
 use serde::Deserialize;
 
 use super::codec::{decode_each_scalar, encode_envelopes_to_pdata};
-use super::planner_views::load;
+use super::views_file::load;
 use super::processor::{tumbling_idle_close_now_ms, MAX_TUMBLING_TIMER_PERIOD};
 use super::view_executor::{Emitted, ViewCounts, ViewExecutor};
 
@@ -71,7 +71,7 @@ pub const COLLECTOR_VIEWS_URN: &str = "urn:asap:processor:collector_views";
 #[serde(deny_unknown_fields)]
 pub struct CollectorViewsConfig {
     /// The control plane's `collector-views.json`.
-    pub planner_views: PathBuf,
+    pub collector_views: PathBuf,
     /// Also emit every open window's new samples this often (ms), as deltas
     /// after its first emission, so ASAPQuery-backend answers open windows
     /// with fresh partial states. Absent: a window is emitted at its close.
@@ -125,7 +125,7 @@ struct ViewMetrics {
     states_delta: Counter<u64>,
 }
 
-struct CollectorViews {
+struct CollectorViewsProcessor {
     executor: ViewExecutor,
     timer_period: Duration,
     timer_started: bool,
@@ -140,7 +140,7 @@ struct CollectorViews {
     reported: Vec<ViewCounts>,
 }
 
-impl CollectorViews {
+impl CollectorViewsProcessor {
     /// Sends the closed windows' states and the late states downstream as one
     /// message. A lost window, or states that do not encode, are logged and
     /// dropped, as `asap_sketches` drops a window it cannot encode.
@@ -188,7 +188,7 @@ impl CollectorViews {
 }
 
 #[async_trait(?Send)]
-impl local::Processor<OtapPdata> for CollectorViews {
+impl local::Processor<OtapPdata> for CollectorViewsProcessor {
     async fn process(
         &mut self,
         msg: Message<OtapPdata>,
@@ -257,10 +257,10 @@ impl local::Processor<OtapPdata> for CollectorViews {
 fn create(
     pipeline_ctx: &PipelineContext,
     node_config: &NodeUserConfig,
-) -> Result<CollectorViews, String> {
+) -> Result<CollectorViewsProcessor, String> {
     let config: CollectorViewsConfig =
         serde_json::from_value(node_config.config.clone()).map_err(|e| e.to_string())?;
-    let views = load(&config.planner_views).map_err(|e| e.to_string())?;
+    let views = load(&config.collector_views).map_err(|e| e.to_string())?;
     let narrowest = views
         .views
         .iter()
@@ -268,7 +268,7 @@ fn create(
         .min()
         .unwrap_or(MAX_TUMBLING_TIMER_PERIOD);
     let executor = ViewExecutor::new(&views)
-        .map_err(|e| format!("planner_views: {e}"))?
+        .map_err(|e| format!("collector_views: {e}"))?
         .promote_resource_attributes(config.promote_resource_attributes.clone());
     let metrics = views
         .views
@@ -288,7 +288,7 @@ fn create(
     let open_window_emit_interval = config
         .open_window_emit_interval_ms
         .map(Duration::from_millis);
-    Ok(CollectorViews {
+    Ok(CollectorViewsProcessor {
         executor,
         timer_period: open_window_emit_interval
             .map_or(narrowest, |interval| narrowest.min(interval))
@@ -429,7 +429,7 @@ pub(crate) mod tests {
             0,
         );
         let mut node_config = NodeUserConfig::new_processor_config(COLLECTOR_VIEWS_URN);
-        node_config.config = serde_json::json!({ "planner_views": FIXTURE });
+        node_config.config = serde_json::json!({ "collector_views": FIXTURE });
         let processor = create(&pipeline_ctx, &node_config).expect("q01 loads");
         let processor = ProcessorWrapper::local(
             processor,

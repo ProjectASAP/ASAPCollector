@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use asap_collector_contract::StateSequence;
 use asap_precompute_rs::otap::codec::{decode_each, decode_each_scalar, encode_envelopes_to_pdata};
-use asap_precompute_rs::otap::planner_views;
+use asap_precompute_rs::otap::views_file;
 use asap_precompute_rs::otap::view_executor::ViewExecutor;
 use asap_sketchlib::DdSketch;
 use async_trait::async_trait;
@@ -212,7 +212,7 @@ nodes:
   views:
     type: "urn:asap:processor:collector_views"
     config:
-      planner_views: "{FIXTURE}"
+      collector_views: "{FIXTURE}"
   sink:
     type: "{SINK_URN}"
 connections:
@@ -328,7 +328,7 @@ fn otlp_in_view_states_out() {
     run_pipeline();
 
     // The same points through the executor directly, by service.
-    let views = planner_views::load(std::path::Path::new(FIXTURE)).unwrap();
+    let views = views_file::load(std::path::Path::new(FIXTURE)).unwrap();
     let mut executor = ViewExecutor::new(&views).unwrap();
     decode_each(pdata(input()), |obs| executor.observe(obs)).unwrap();
     assert!(executor.flush().states.is_empty(), "the window is open");
@@ -470,7 +470,7 @@ fn stream(batches: u64) -> Vec<MetricsData> {
 /// [`strip_full_sequence_frame`]): decoding and series interning may change, the
 /// states and their encoding may not.
 fn emitted_states(in_place: bool) -> Vec<MetricsData> {
-    let views = planner_views::load(std::path::Path::new(FIXTURE)).unwrap();
+    let views = views_file::load(std::path::Path::new(FIXTURE)).unwrap();
     let mut executor = ViewExecutor::with_instance_id(&views, 42).unwrap();
     let mut emitted: Vec<MetricsData> = Vec::new();
     let mut take = |emitted: asap_precompute_rs::otap::view_executor::Emitted| {
