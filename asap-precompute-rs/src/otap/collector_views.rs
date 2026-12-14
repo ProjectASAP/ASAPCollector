@@ -61,7 +61,7 @@ use serde::Deserialize;
 use super::codec::{decode_each_scalar, encode_envelopes_to_pdata};
 use super::planner_views::load;
 use super::processor::{tumbling_idle_close_now_ms, MAX_TUMBLING_TIMER_PERIOD};
-use super::view_executor::{Closed, ViewCounts, ViewExecutor};
+use super::view_executor::{Emitted, ViewCounts, ViewExecutor};
 
 /// Registered URN.
 pub const COLLECTOR_VIEWS_URN: &str = "urn:asap:processor:collector_views";
@@ -146,17 +146,17 @@ impl CollectorViews {
     /// dropped, as `asap_sketches` drops a window it cannot encode.
     async fn emit(
         &mut self,
-        closed: Closed,
+        emitted: Emitted,
         effects: &mut local::EffectHandler<OtapPdata>,
     ) -> Result<(), Error> {
-        for failure in &closed.failures {
+        for failure in &emitted.failures {
             effects
                 .info(&format!("collector_views: dropping window: {failure}"))
                 .await;
         }
-        let windows = closed.states.len();
-        let mut states = closed.states;
-        states.extend(closed.late_states);
+        let windows = emitted.states.len();
+        let mut states = emitted.states;
+        states.extend(emitted.late_states);
         if states.is_empty() {
             return Ok(());
         }
@@ -211,12 +211,12 @@ impl local::Processor<OtapPdata> for CollectorViews {
                         .info(&format!("collector_views: dropping input: {error}"))
                         .await;
                 }
-                let closed = self.executor.flush();
-                self.emit(closed, effects).await
+                let emitted = self.executor.flush();
+                self.emit(emitted, effects).await
             }
             Message::Control(NodeControlMsg::TimerTick { .. }) => {
-                let closed = self.executor.close_idle(tumbling_idle_close_now_ms());
-                self.emit(closed, effects).await?;
+                let emitted = self.executor.close_idle(tumbling_idle_close_now_ms());
+                self.emit(emitted, effects).await?;
                 match self.open_window_emit_interval {
                     Some(interval) if self.open_windows_emitted_at.elapsed() >= interval => {
                         self.open_windows_emitted_at = std::time::Instant::now();
@@ -227,8 +227,8 @@ impl local::Processor<OtapPdata> for CollectorViews {
                 }
             }
             Message::Control(NodeControlMsg::Shutdown { .. }) => {
-                let closed = self.executor.drain();
-                self.emit(closed, effects).await
+                let emitted = self.executor.drain();
+                self.emit(emitted, effects).await
             }
             Message::Control(NodeControlMsg::CollectTelemetry {
                 mut metrics_reporter,
