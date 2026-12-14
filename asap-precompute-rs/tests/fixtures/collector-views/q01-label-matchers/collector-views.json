@@ -4,9 +4,6 @@
   "backend_reads_raw": {
     "data": false
   },
-  "outputs": [
-    1
-  ],
   "dag": {
     "nodes": [
       {
