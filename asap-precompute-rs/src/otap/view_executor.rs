@@ -1,7 +1,7 @@
 //! Builds the states of an installed plan's collector views on
 //! ASAPPlanner's executor.
 //!
-//! Views of one source metric, tumbling width, retention and value domain
+//! Views of one source metric, tumbling width, retention and accepted-values key
 //! form a refresh group; each open window `(end - width, end]` of a group is one
 //! executor ingestion run fed by a stream `DataStore`. A sample closes the
 //! group's windows ending before its own; [`ViewExecutor::close_idle`]
@@ -49,13 +49,12 @@ use futures::StreamExt;
 use super::codec::ScalarPoint;
 use super::config::SKETCH_TYPES;
 use super::views_file::{CollectorView, CollectorViews};
-use crate::envelope::{SketchType, StateEnvelope, ViewIdentity};
+use crate::envelope::{SketchType, StateEnvelope, StateSequence, ViewIdentity};
 use crate::matchers::write_series_key;
 use crate::observation::{KeyValue, Observation, ObservationValueKind, SourceDescriptor};
 use crate::window::{idle_closed_through_ms, take_closed_windows, window_end_ms};
 use asap_collector_contract::exact_state::frame_exact_state;
 use asap_collector_contract::prometheus_labels::ResourceLabels;
-use asap_collector_contract::StateSequence;
 
 /// The memory one window's run may hold (its states and queued batches)
 /// before the executor fails it.
@@ -89,8 +88,8 @@ pub struct ViewExecutor {
 }
 
 /// What one view did with the samples of its metric so far. The views of a
-/// refresh group share its windows, retention and value domain, so a sample
-/// dropped or rejected for one is dropped or rejected for each; a value one
+/// refresh group share its windows, retention and accepted-values key, so a
+/// sample dropped or rejected for one is dropped or rejected for each; a value one
 /// view's summary refuses is rejected for that view's group only.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ViewSampleCounts {
@@ -134,8 +133,8 @@ struct SourceMetric {
     groups: Vec<RefreshGroup>,
     /// Reused buffer for the series key of the point being interned.
     key: String,
-    /// Resource attributes that are labels (Prometheus'
-    /// `otlp.promote_resource_attributes`), by their OTLP names.
+    /// Resource attributes that are labels (`collector-views.json`'s
+    /// `promote_resource_attributes`), by their OTLP names.
     promote_resource_attributes: Arc<[String]>,
     /// Per series id, its code in the batch being built (`u32::MAX`: none).
     codes: Vec<u32>,
@@ -160,13 +159,13 @@ struct Series {
 }
 
 /// The views of one source metric, one tumbling width, one retention and
-/// one value domain.
+/// one accepted-values key.
 struct RefreshGroup {
     width_ms: u64,
     retention_ms: u64,
     /// [`accepted_values_key`] of every view of the group.
     accepted_values_key: String,
-    /// The views' output nodes, in [`Self::views`] order.
+    /// The views' root node ids, in [`Self::views`] order.
     roots: Vec<u64>,
     views: Vec<GroupView>,
     /// The distinct `Scan` nodes below the views.
@@ -285,6 +284,8 @@ impl ViewExecutor {
     pub fn with_instance_id(views: &CollectorViews, instance_id: u64) -> Result<Self, Error> {
         let roots: Vec<u64> = views.views.iter().map(|v| v.identity.node_id).collect();
         let compiled = compile(&views.dag, &[], &roots)?;
+        let promote_resource_attributes: Arc<[String]> =
+            views.promote_resource_attributes.clone().into();
         let mut metrics: HashMap<String, SourceMetric, ahash::RandomState> = HashMap::default();
         for (index, view) in views.views.iter().enumerate() {
             let metric = metrics
@@ -297,7 +298,7 @@ impl ViewExecutor {
                     groups: Vec::new(),
                     key: String::new(),
                     codes: Vec::new(),
-                    promote_resource_attributes: Arc::from([]),
+                    promote_resource_attributes: Arc::clone(&promote_resource_attributes),
                 });
             let accepted_values_key = accepted_values_key(view, &views.dag);
             let group = match metric.groups.iter().position(|g| {
@@ -414,18 +415,6 @@ impl ViewExecutor {
         self.send(&mut emitted);
         self.finish_runs(&mut emitted, false, true);
         emitted
-    }
-
-    /// Makes the resource attributes `names` (OTLP names) labels of every
-    /// series of their resource, as Prometheus' and ASAPQuery-backend's
-    /// `promote_resource_attributes` do; set it to the backend's list.
-    /// Call before the first sample.
-    pub fn promote_resource_attributes(mut self, names: Vec<String>) -> Self {
-        let names: Arc<[String]> = names.into();
-        for metric in self.metrics.values_mut() {
-            metric.promote_resource_attributes = Arc::clone(&names);
-        }
-        self
     }
 
     /// Like [`Self::flush`], then closes every window ending before the
@@ -690,8 +679,7 @@ impl RefreshGroup {
                     .expect("the loader accepts only SKETCH_TYPES sketches")
                     .sketch_type
             }
-            // The loader accepts only the families the capabilities do not
-            // exclude: `Sum`, `Count`, `Min` and `Max`.
+            // The loader accepts only the capabilities' `exact_accumulators`.
             SummaryFamily::Exact(_) => SketchType::Exact,
             other => {
                 return Err(Error::Invalid(format!(
@@ -1133,17 +1121,13 @@ fn prometheus_labels(
 
 /// Which values the summary of `view` (a node of `dag`) takes, as a key:
 /// views share a refresh group, and so every sample, only when their keys are
-/// equal. An exact `Sum`, `Count`, `Min` or `Max` takes every value but a
-/// stale marker (the executor's one rule for the four); any other summary
-/// takes what its type and parameters take (a DDSketch's range depends on
-/// its α).
+/// equal. An exact accumulator (the loader accepts only those the
+/// capabilities' `exact_accumulators` list) takes every value but a stale
+/// marker (the executor's one rule for them); any other summary takes what
+/// its type and parameters take (a DDSketch's range depends on its α).
 fn accepted_values_key(view: &CollectorView, dag: &PhysicalASAPDAG) -> String {
-    use asap_types::summary_type::ExactKind;
-    if let SummaryFamily::Exact(
-        ExactKind::Sum | ExactKind::Count | ExactKind::Min | ExactKind::Max,
-    ) = view.summary
-    {
-        return "exact Sum, Count, Min or Max".to_string();
+    if let SummaryFamily::Exact(_) = view.summary {
+        return "exact accumulator".to_string();
     }
     let node = dag
         .nodes
@@ -1189,7 +1173,7 @@ fn state_bytes(
 ) -> Result<(Vec<u8>, Option<u64>), Error> {
     match summary {
         SummaryFamily::Sketch(sketch) => {
-            let (bytes, count) = asapv1(sketch, states, index)?;
+            let (bytes, count) = sketch_state_bytes(sketch, states, index)?;
             Ok((bytes, Some(count)))
         }
         SummaryFamily::Exact(kind) => {
@@ -1207,7 +1191,7 @@ fn state_bytes(
 }
 
 /// State `index` of `states` as ASAPv1 bytes, and the samples it holds.
-fn asapv1(
+fn sketch_state_bytes(
     sketch: SketchAlgorithm,
     states: &StateColumn,
     index: usize,
@@ -1848,14 +1832,11 @@ mod tests {
         }
         assert_eq!(late_states.len(), 2);
         assert_eq!(late_states[0].payload, late_states[1].payload);
-        let state_sequences: Vec<(u64, Option<u64>)> = late_states
+        let sequences: Vec<u64> = late_states
             .iter()
-            .map(|c| {
-                let l = c.state_sequence.unwrap();
-                (l.sequence, l.base_sequence())
-            })
+            .map(|c| c.state_sequence.unwrap().sequence)
             .collect();
-        assert_eq!(state_sequences, [(1, Some(0)), (2, Some(1))]);
+        assert_eq!(sequences, [1, 2], "two deltas, on 0 and on 1");
     }
 
     /// A restarted collector (a new executor, so a new instance id) starts its own
@@ -2697,10 +2678,7 @@ mod tests {
                     (end - 5_000, end)
                 );
                 assert_eq!(state.count, count, "{kind:?} {end}");
-                let header = format!(
-                    "01{:02x}",
-                    asap_collector_contract::exact_state::exact_kind_byte(kind).unwrap()
-                );
+                let header = hex(&frame_exact_state(kind, &[]).unwrap());
                 assert_eq!(hex(&state.payload), header + &record, "{kind:?} {end}");
             }
         }

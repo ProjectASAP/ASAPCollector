@@ -413,6 +413,7 @@ mod tests {
                 plan_id: "p".into(),
                 node_id,
                 view_state_key: "{}".into(),
+                view_selection: "[]".into(),
             }))
         };
         let state = |values, node_id| StateEnvelope {

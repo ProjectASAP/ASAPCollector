@@ -349,7 +349,7 @@ OTAP structure, not the `sketch.*` carrier above:
 
 | Tier | Raw sample | Collector view state |
 |---|---|---|
-| Schema (Metric) | name, type, unit, description | name `<metric>.asap_view.<node_id>`, type Summary, the source metric's unit and description, `Metric.metadata`: `asap.plan_id` (string), `asap.node_id` (int), `asap.view_state_key` (the planner's `ViewStateKey`, JSON), `asap.collector_instance_id` (the collector instance, a random u64 as decimal text) |
+| Schema (Metric) | name, type, unit, description | name `<metric>.asap_view.<node_id>`, type Summary, the source metric's unit and description, `Metric.metadata`: `asap.plan_id` (string), `asap.node_id` (int), `asap.view_state_key` (the planner's `ViewStateKey`, JSON), `asap.view_selection` (the view's `ViewCoverage::selection`, JSON), `asap.collector_instance_id` (the collector instance, a random u64 as decimal text) |
 | Dictionary | Resource, Scope and point attributes | the same, as received (no `sketch.*` Resource attributes, no `sketch.series_id`) |
 | Record | `time_unix_nano` + value | Summary point: window `(start_time_unix_nano, time_unix_nano]`, `count`, point attribute `asap.state`: the state's ASAPv1 bytes behind its sequence frame (below) |
 
@@ -363,7 +363,7 @@ merges a delta only onto its exact base and drops duplicates by
 defines the receiver rules.
 
 The sequence and kind travel in a binary sequence frame in front of the
-state's ASAPv1 bytes in `asap.state` (`asap_collector_contract::StateSequence::frame`):
+state's ASAPv1 bytes in `asap.state` (`asap_collector_contract::state_sequence::frame_sequence`):
 
 ```text
 [ 0xA1 | flags:u8 (bit 0: delta) | sequence:uleb128
@@ -372,13 +372,16 @@ state's ASAPv1 bytes in `asap.state` (`asap_collector_contract::StateSequence::f
 
 `0xA1` is the frame's marker (`0xA`) and version (1). A full adds 3 bytes
 (`A1 00 00`), a delta below sequence 128 adds 4. A reader refuses a bare
-ASAPv1 state under a metric with `asap.collector_instance_id` (a collector from
-before the frame), another frame version, unknown flags, and a kind that
+ASAPv1 state under a metric with `asap.collector_instance_id`, another frame
+version, unknown flags, and a kind that
 disagrees with its sequence and base. The collector instance id stays metric metadata: it is
 the same for every point of the metric, so it is sent once per metric
 instead of once per state.
 
-The sketch type of a view state is read from θ in its view state key. OTAP
+A receiver matches a state to an installed view by its view state key and
+selection together (`asap_collector_contract::view_match::ViewMatchKey`): two
+views over `data{job="a"}` and `data{job="b"}` have one key and two
+selections. The sketch type of a view state is read from θ in its view state key. OTAP
 Arrow keeps the metadata in its metric attribute table, and the OTAP to OTLP
 conversion writes it back as `Metric.metadata`. `tests/fixtures/collector-views/q01`
 holds the q01 plan, its `collector-views.json` and the OTLP request body of one
@@ -387,15 +390,17 @@ state (`otlp-body.pb`).
 ### How the collector builds view states (`otap::view_executor`)
 
 - **Refresh groups.** Views of one source metric, tumbling width, retention and
-  value domain form a refresh group. Each open window `(end - width, end]` of a
+  accepted-values key form a refresh group. Each open window `(end - width, end]` of a
   group is one ASAPPlanner executor ingestion run over a stream `DataStore`;
   every received batch of points becomes one Arrow batch per `Scan` schema,
   sent to each open run it falls in. The executor re-applies the window
   bounds and the views' label predicates.
 - **Series.** A metric's series is its Prometheus label set
   (`asap_collector_contract::prometheus_labels`: `service.name` is `job`,
-  `http.method` is `http_method`, an empty attribute is no label, a resource
-  attribute is no label unless promoted). Points whose attributes give one
+  `http.method` is `http_method`, an int, double, bool or bytes value is its
+  text (`200`, `1.5`, `true`, `[1, 2]`), an empty attribute is no label, a
+  resource attribute is no label unless `collector-views.json`'s
+  `promote_resource_attributes` names it). Points whose attributes give one
   label set are one series, with one state per view and window and one
   state sequence. Each series is interned to a dense id, reused once every window
   holding it has closed. `$promql_series_identity` carries the id as decimal

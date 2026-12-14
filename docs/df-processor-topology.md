@@ -145,7 +145,8 @@ Every boundary and its true cost:
 ## Implemented status (this repo)
 
 - **Sketch-on-wire**: every sketch type, as sketchlib's self-describing ASAPv1
-  envelope (full state; no deltas). The codec rejects bytes that do not
+  envelope (an `asap_sketches` record is a full state; a collector view's
+  state may be a delta, per its sequence frame). The codec rejects bytes that do not
   decode as the declared sketch type.
 - **Estimate mode** (`transmit_sketch=false`): DDSketch / KLL emit one Gauge per
   configured quantile (`quantile` label); HLL emits a cardinality Gauge;

@@ -1,5 +1,5 @@
 {
-  "about": "OTLP (resource attributes, point attributes) -> Prometheus label set, as Prometheus' OTLP receiver translates them by default. asap-collector-contract's prometheus_labels is tested against it, and exports it as GOLDEN_OTLP_PROMETHEUS_LABELS for a dependent's own OTLP path. labels: sorted by name, without __name__. Attribute values are text.",
+  "about": "OTLP (resource attributes, point attributes) -> Prometheus label set, as Prometheus' OTLP receiver translates them by default. asap-collector-contract's prometheus_labels is tested against it, and exports it as GOLDEN_OTLP_PROMETHEUS_LABELS for a dependent's own OTLP path. labels: sorted by name, without __name__. An attribute value is a JSON string (a string value) or a typed value: {\"int\": 200}, {\"double\": 1.5} (or \"NaN\", \"inf\", \"-inf\"), {\"bool\": true}, {\"bytes\": [1, 2]}, {\"array\": [...]}, {\"kvlist\": {...}} or {\"empty\": null} (no value); its label text is prometheus_labels::AttributeValue::label_text.",
   "cases": [
     {
       "name": "plain point attributes are labels",
@@ -117,6 +117,37 @@
       "resource": [["deployment.environment", ""]],
       "attributes": [],
       "labels": []
+    },
+    {
+      "name": "int, double, bool and bytes point attributes are labels by their text",
+      "resource": [],
+      "attributes": [["code", {"int": 200}], ["ratio", {"double": 1.5}], ["ok", {"bool": true}], ["raw", {"bytes": [1, 2]}], ["delta", {"int": -3}]],
+      "labels": [["code", "200"], ["delta", "-3"], ["ok", "true"], ["ratio", "1.5"], ["raw", "[1, 2]"]]
+    },
+    {
+      "name": "a whole double prints without a fraction, NaN and infinities by name",
+      "resource": [],
+      "attributes": [["d", {"double": 2.0}], ["n", {"double": "NaN"}], ["i", {"double": "-inf"}], ["e", {"bytes": []}]],
+      "labels": [["d", "2"], ["e", "[]"], ["i", "-inf"], ["n", "NaN"]]
+    },
+    {
+      "name": "arrays, key-value lists and no value are no label",
+      "resource": [],
+      "attributes": [["arr", {"array": ["a"]}], ["kv", {"kvlist": {"a": "b"}}], ["none", {"empty": null}], ["a", "kept"]],
+      "labels": [["a", "kept"]]
+    },
+    {
+      "name": "an array is an empty part of a joined label",
+      "resource": [],
+      "attributes": [["a.b", "x"], ["a_b", {"array": []}]],
+      "labels": [["a_b", "x;"]]
+    },
+    {
+      "name": "typed resource attributes give job, instance and promoted labels by their text",
+      "promote_resource_attributes": ["tier"],
+      "resource": [["service.name", {"int": 7}], ["service.instance.id", {"bool": false}], ["tier", {"double": 0.5}]],
+      "attributes": [],
+      "labels": [["instance", "false"], ["job", "7"], ["tier", "0.5"]]
     }
   ]
 }

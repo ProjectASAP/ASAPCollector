@@ -41,6 +41,7 @@
 //! Multiple metric names are valid: each distinct series is represented by
 //! its own Scope and Metric beneath the aggregation-plan Resource.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -69,7 +70,7 @@ use otel_arrow_dfe_pdata_views::views::metrics::{
 use otel_arrow_dfe_pdata_views::views::resource::ResourceView;
 
 use crate::config::{sketch_size_string, SketchParams};
-use crate::envelope::{SketchType, StateEnvelope, ViewIdentity};
+use crate::envelope::{SketchType, StateEnvelope, StateSequence, ViewIdentity};
 use crate::matchers::{attributes_key, series_key};
 use crate::observation::{KeyValue, Observation, ObservationValue, SourceDescriptor};
 
@@ -79,9 +80,13 @@ use super::schema::{
 };
 use asap_collector_contract::metadata::{
     COLLECTOR_INSTANCE_ID as META_COLLECTOR_INSTANCE_ID, NODE_ID as META_NODE_ID,
-    PLAN_ID as META_PLAN_ID, VIEW_STATE_KEY as META_VIEW_STATE_KEY,
+    PLAN_ID as META_PLAN_ID, VIEW_SELECTION as META_VIEW_SELECTION,
+    VIEW_STATE_KEY as META_VIEW_STATE_KEY,
 };
-use asap_collector_contract::StateSequence;
+use asap_collector_contract::prometheus_labels::AttributeValue;
+use asap_collector_contract::state_sequence::{
+    frame_sequence, is_sequence_frame, unframe_sequence,
+};
 
 /// Failure modes for [`encode_envelopes_to_pdata`] / [`decode_pdata_to_observations`].
 #[derive(Debug, Error)]
@@ -252,7 +257,7 @@ struct AsapMetricsView<'a> {
     /// Each collector instance id's `asap.collector_instance_id` text.
     instance_ids: HashMap<u64, String>,
     /// Per row, a collector view state's `asap.state` bytes: its
-    /// ASAPv1 bytes behind its sequence frame ([`StateSequence::frame`]); empty for
+    /// ASAPv1 bytes behind its sequence frame ([`frame_sequence`]); empty for
     /// a row with no state sequence.
     framed: Vec<Vec<u8>>,
 }
@@ -332,7 +337,7 @@ impl<'a> AsapMetricsView<'a> {
             .iter()
             .map(|env| match env.state_sequence {
                 Some(state_sequence) if !env.payload.is_empty() => {
-                    state_sequence.frame(&env.payload)
+                    frame_sequence(state_sequence.sequence, &env.payload)
                 }
                 _ => Vec::new(),
             })
@@ -532,7 +537,7 @@ impl<'v, 'a> MetricView for AsapMetricView<'v, 'a> {
     }
 
     /// A collector view's identity (`asap.plan_id`, `asap.node_id`,
-    /// `asap.view_state_key`) and collector instance id (`asap.collector_instance_id`, when
+    /// `asap.view_state_key`, `asap.view_selection`) and collector instance id (`asap.collector_instance_id`, when
     /// its states have a state sequence); none for a hand-configured sketch.
     fn metadata(&self) -> Self::AttributeIter<'_> {
         let row = &self.view.envelopes[self.rows[0]];
@@ -557,6 +562,10 @@ impl<'v, 'a> MetricView for AsapMetricView<'v, 'a> {
             AsapAttribute {
                 key: META_VIEW_STATE_KEY,
                 value: AsapAnyValue::Str(&view.view_state_key),
+            },
+            AsapAttribute {
+                key: META_VIEW_SELECTION,
+                value: AsapAnyValue::Str(&view.view_selection),
             },
         ]
         .into_iter()
@@ -1563,6 +1572,21 @@ fn push_identity_pair(identity: &mut Vec<u8>, key: &[u8], value: &[u8]) {
     }
 }
 
+/// An attribute value's label text by the contract's rule
+/// ([`AttributeValue::label_text`]: `200` for an int 200, `[1, 2]` for
+/// bytes, empty for an array); a string that is not UTF-8 is read lossily.
+fn label_text<'s, 'v, V: AnyValueView<'v>>(value: &'s V) -> Cow<'s, str> {
+    let value = match value.value_type() {
+        ValueType::String => return String::from_utf8_lossy(value.as_string().unwrap_or_default()),
+        ValueType::Bool => value.as_bool().map(AttributeValue::Bool),
+        ValueType::Int64 => value.as_int64().map(AttributeValue::Int),
+        ValueType::Double => value.as_double().map(AttributeValue::Double),
+        ValueType::Bytes => value.as_bytes().map(AttributeValue::Bytes),
+        _ => None,
+    };
+    value.unwrap_or(AttributeValue::Other).label_text()
+}
+
 /// Appends one counted section of labels to an identity.
 fn push_identity_labels(identity: &mut Vec<u8>, labels: &[KeyValue]) {
     identity.extend_from_slice(&(labels.len() as u32).to_le_bytes());
@@ -1660,12 +1684,7 @@ fn decode_view<V: MetricsView, S: PointSink>(view: &V, sink: S) -> Result<usize,
                         schema.schema_version = val.as_int64().filter(|v| *v >= 0).map(|v| v as u32)
                     }
                     ATTR_SKETCH_SIZE => {}
-                    _ => {
-                        if let Some(s) = val.as_string() {
-                            resource_labels
-                                .push(KeyValue::new(key, String::from_utf8_lossy(s).into_owned()));
-                        }
-                    }
+                    _ => resource_labels.push(KeyValue::new(key, label_text(&val).into_owned())),
                 }
             }
         }
@@ -1692,10 +1711,7 @@ fn decode_view<V: MetricsView, S: PointSink>(view: &V, sink: S) -> Result<usize,
                     if key == ATTR_SERIES_ID {
                         continue;
                     }
-                    if let Some(s) = val.as_string() {
-                        attributes
-                            .push(KeyValue::new(key, String::from_utf8_lossy(s).into_owned()));
-                    }
+                    attributes.push(KeyValue::new(key, label_text(&val).into_owned()));
                 }
             }
             acc.identity.clear();
@@ -1860,12 +1876,13 @@ impl DecodeMetric {
 
 /// The collector view a Metric's points are states of, from its metadata:
 /// `None` when it has no `asap.*` metadata; an error when it has some but
-/// not all three, or one of the wrong type.
+/// not all four, or one of the wrong type.
 fn view_identity<M: MetricView>(
     metric: &M,
     name: &str,
 ) -> Result<Option<Arc<ViewIdentity>>, CodecError> {
-    let (mut plan_id, mut node_id, mut view_state_key) = (None, None, None);
+    let (mut plan_id, mut node_id, mut view_state_key, mut view_selection) =
+        (None, None, None, None);
     let mut any = false;
     for attr in metric.metadata() {
         let key = attr.key();
@@ -1885,21 +1902,26 @@ fn view_identity<M: MetricView>(
                 .and_then(|v| u64::try_from(v).ok());
         } else if key == META_VIEW_STATE_KEY.as_bytes() {
             view_state_key = text();
+        } else if key == META_VIEW_SELECTION.as_bytes() {
+            view_selection = text();
         } else {
             continue;
         }
         any = true;
     }
-    match (plan_id, node_id, view_state_key) {
-        (Some(plan_id), Some(node_id), Some(view_state_key)) => Ok(Some(Arc::new(ViewIdentity {
-            plan_id,
-            node_id,
-            view_state_key,
-        }))),
+    match (plan_id, node_id, view_state_key, view_selection) {
+        (Some(plan_id), Some(node_id), Some(view_state_key), Some(view_selection)) => {
+            Ok(Some(Arc::new(ViewIdentity {
+                plan_id,
+                node_id,
+                view_state_key,
+                view_selection,
+            })))
+        }
         _ if !any => Ok(None),
         _ => Err(CodecError::Decode(format!(
-            "metric {name}: view identity needs {META_PLAN_ID} (string), {META_NODE_ID} (int) \
-             and {META_VIEW_STATE_KEY} (string) metadata"
+            "metric {name}: view identity needs {META_PLAN_ID} (string), {META_NODE_ID} (int), \
+             {META_VIEW_STATE_KEY} (string) and {META_VIEW_SELECTION} (string) metadata"
         ))),
     }
 }
@@ -1925,28 +1947,27 @@ fn collector_instance_id<M: MetricView>(metric: &M, name: &str) -> Result<Option
 
 /// A state's place in its state sequence and its ASAPv1 bytes from its metric's collector instance id and its
 /// `asap.state` bytes: with an instance id, the bytes are a sequence frame
-/// ([`StateSequence::unframe`]); without one, bare ASAPv1 bytes with no state sequence.
+/// ([`unframe_sequence`]); without one, bare ASAPv1 bytes with no state sequence.
 /// An error when the frame is bad, or when there is an instance id and no frame
 /// or a frame and no instance id.
 fn decode_state_sequence(
     instance_id: Option<u64>,
     envelope: Vec<u8>,
 ) -> Result<(Option<StateSequence>, Vec<u8>), CodecError> {
-    let framed = envelope.first().is_some_and(|&b| b >> 4 == 0xA);
     match instance_id {
-        None if framed => Err(CodecError::Decode(format!(
+        None if is_sequence_frame(&envelope) => Err(CodecError::Decode(format!(
             "a state in a sequence frame under a metric without {META_COLLECTOR_INSTANCE_ID}"
         ))),
         None => Ok((None, envelope)),
         Some(collector_instance_id) => {
-            let (sequence, asapv1) = StateSequence::unframe(&envelope)
+            let (sequence, state_bytes) = unframe_sequence(&envelope)
                 .map_err(|e| CodecError::Decode(format!("asap.state: {e}")))?;
             Ok((
                 Some(StateSequence {
                     collector_instance_id,
                     sequence,
                 }),
-                asapv1.to_vec(),
+                state_bytes.to_vec(),
             ))
         }
     }
@@ -2071,11 +2092,9 @@ impl<S: PointSink> DecodeAccumulator<S> {
                 window_start_ms = val.as_int64().filter(|v| *v >= 0).map(|v| v as u64);
             } else if key == ATTR_WINDOW_END_MS.as_bytes() {
                 window_end_ms = val.as_int64().filter(|v| *v >= 0).map(|v| v as u64);
-            } else if let Some(s) = val.as_string() {
-                // Non-reserved: treated as a per-row label. Only
-                // string-typed values are representable as a label;
-                // a non-string, non-reserved attribute is dropped.
-                push_identity_pair(&mut self.identity, key, s);
+            } else {
+                // Non-reserved: a label, of any value type.
+                push_identity_pair(&mut self.identity, key, label_text(&val).as_bytes());
             }
         }
 
@@ -2715,6 +2734,7 @@ mod tests {
                 ("asap.plan_id", view.plan_id.as_str()),
                 ("asap.node_id", "1"),
                 ("asap.view_state_key", Q01_KEY),
+                ("asap.view_selection", r#"[{"columns":[]}]"#),
                 ("asap.collector_instance_id", &Q01_INSTANCE_ID.to_string()),
             ])
         );
@@ -2769,20 +2789,21 @@ mod tests {
     /// A delta's frame carries its sequence and base, and decodes back to its
     /// state sequence; states of two collector instances are two Metric entries (one instance id each).
     #[test]
-    fn a_delta_round_trips_and_epochs_are_separate_metrics() {
+    fn a_delta_round_trips_and_instance_ids_are_separate_metrics() {
         let full = q01_state(1_767_225_600_000);
         let mut delta = full.clone();
         delta.state_sequence = Some(StateSequence {
             collector_instance_id: Q01_INSTANCE_ID,
             sequence: 3,
         });
-        let mut other_epoch = full.clone();
-        other_epoch.state_sequence = Some(StateSequence {
+        let mut other_instance = full.clone();
+        other_instance.state_sequence = Some(StateSequence {
             collector_instance_id: 1,
             sequence: 0,
         });
-        let pdata = encode_envelopes_to_pdata(&[full.clone(), delta.clone(), other_epoch.clone()])
-            .expect("encode");
+        let pdata =
+            encode_envelopes_to_pdata(&[full.clone(), delta.clone(), other_instance.clone()])
+                .expect("encode");
         let (_, data) = otlp_request(pdata.clone());
         let metrics = &data.resource_metrics[0].scope_metrics[0].metrics;
         assert_eq!(metrics.len(), 2, "one metric per collector instance id");
@@ -2797,14 +2818,14 @@ mod tests {
             [
                 full.state_sequence,
                 delta.state_sequence,
-                other_epoch.state_sequence
+                other_instance.state_sequence
             ]
         );
     }
 
     /// A state whose sequence frame is bad (a kind that does not match its
     /// sequence and base), a bare ASAPv1 state under a metric with a collector
-    /// instance id (a collector from before the frame), and a framed state under a
+    /// instance id, and a framed state under a
     /// metric without one are refused.
     #[test]
     fn a_bad_or_missing_sequence_frame_is_refused_on_decode() {
