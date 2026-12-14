@@ -6,7 +6,7 @@ It owns the windowing logic for the Rust edge runtime, and — under the
 `OtapPdata` codec.
 
 A host translates its native event into an `Observation`, hands it to a
-`Precompute`, and translates each emitted `SketchEnvelope` back to its
+`Precompute`, and translates each emitted `StateEnvelope` back to its
 own format. A sketch envelope's payload is the sketch's full state as the
 self-describing ASAPv1 envelope from `asap_sketchlib`; there are no
 deltas.
@@ -18,7 +18,7 @@ deltas.
 | Rust module | Responsibility |
 | --- | --- |
 | `observation` | Input event model (`Observation`, `ObservationValue`). |
-| `envelope` | Output model (`SketchEnvelope`, `SketchType`). |
+| `envelope` | Output model (`StateEnvelope`, `SketchType`). |
 | `precompute` | Core runtime: `observe` / `tick` / `drain` / `update_config`. |
 | `window` | Tumbling-window state and rotation. |
 | `kll_windows` | Retained KLL panes and sliding-window estimates. |
@@ -32,7 +32,7 @@ deltas.
 | --- | --- |
 | `otap::config` | `PluginConfig` + `resolve()` — `sketch_type` dispatch. |
 | `otap::schema` | `sketch.*` carrier attribute keys. |
-| `otap::codec` | `SketchEnvelope` ↔ `OtapPdata` (`otap-engine`). |
+| `otap::codec` | `StateEnvelope` ↔ `OtapPdata` (`otap-engine`). |
 | `otap::processor` | The `urn:asap:processor:asap_sketches` processor (`otap-engine`). |
 | `otap::views_file` | Loads and checks `collector-views.json`, the collector views of an installed ASAPPlanner plan (`otap-engine`). |
 | `otap::view_executor` | Builds the collector views' states on ASAPPlanner's executor (`asap-executor`), one ingestion run per open window (`otap-engine`). |

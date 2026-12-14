@@ -24,7 +24,7 @@ no manual staging or overlay step:
 |---|---|---|
 | *(default, no features)* | Host-neutral precompute runtime — the sketch types, windowing, overflow policy. No Arrow, no OTAP, no Tokio. | `asap-collector-contract` (with `asap-types`) |
 | `otap` | Plugin config (`otap::config`) and the `sketch.*` carrier keys. | `arrow-array`, `arrow-schema` |
-| `otap-engine` | The real OTAP node: `AsapSketchesProcessor` (a genuine `local::Processor<OtapPdata>`, `linkme`-registered) and its direct `SketchEnvelope <-> OtapPdata` binding (`otap::codec`). | the real `otel-arrow-dfe-*` crates, via a plain git dependency pinned to a specific `open-telemetry/otel-arrow` commit — see `Cargo.toml` |
+| `otap-engine` | The real OTAP node: `AsapSketchesProcessor` (a genuine `local::Processor<OtapPdata>`, `linkme`-registered) and its direct `StateEnvelope <-> OtapPdata` binding (`otap::codec`). | the real `otel-arrow-dfe-*` crates, via a plain git dependency pinned to a specific `open-telemetry/otel-arrow` commit — see `Cargo.toml` |
 
 `otap-engine`'s git dependency is what used to require staging this
 crate's files into a separately-checked-out copy of the OTAP Dataflow
@@ -46,10 +46,10 @@ same way it already does for the `asap_sketchlib` git dependency —
   is the TOML/serde config shape validated at `--validate-and-exit`
   time — see [`plugins/asap_sketches/sample.toml`](./asap-precompute-rs/plugins/asap_sketches/sample.toml).
 - [`codec.rs`](./asap-precompute-rs/src/otap/codec.rs) — the direct
-  `SketchEnvelope <-> OtapPdata` binding: implements OTAP's own
-  `MetricsView` trait family straight over `&[SketchEnvelope]`
+  `StateEnvelope <-> OtapPdata` binding: implements OTAP's own
+  `MetricsView` trait family straight over `&[StateEnvelope]`
   (encode) and decodes a real `OtapPdata` straight into
-  `Vec<Observation>` (decode). A sketch record's `sketch.envelope` is
+  `Vec<Observation>` (decode). A sketch record's `asap.state` is
   the sketch's full state as the self-describing ASAPv1 envelope from
   `asap_sketchlib`; the codec rejects bytes that do not decode as the
   declared `sketch.type`. There are no deltas.

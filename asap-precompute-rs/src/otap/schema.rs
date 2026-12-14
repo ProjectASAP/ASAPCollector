@@ -5,11 +5,11 @@
 //! `docs/data_model.md`). A collector view's state keeps the received
 //! Resource, Scope and point attributes; its view identity is the Metric's
 //! metadata (`asap_collector_contract::metadata`) and its state the point's
-//! `sketch.envelope`.
+//! `asap.state`.
 
 /// ASAPv1 sketch envelope bytes from `asap_sketchlib` (RECORD); a
 /// collector view state's framed bytes use the same attribute.
-pub const ATTR_ENVELOPE: &str = asap_collector_contract::metadata::ENVELOPE_ATTRIBUTE;
+pub const ATTR_STATE: &str = asap_collector_contract::metadata::STATE_ATTRIBUTE;
 /// Canonical [`crate::envelope::SketchType::name`] (SCHEMA).
 pub const ATTR_SKETCH_TYPE: &str = "sketch.type";
 /// Envelope schema version (SCHEMA).

@@ -4,11 +4,11 @@
 //! native event (`pmetric.NumberDataPoint` / `telegraf::Metric` /
 //! `vector::Event` / `arrow::RecordBatch`) into one of these. The
 //! runtime never sees host-specific types; it only sees [`Observation`]
-//! and [`crate::envelope::SketchEnvelope`].
+//! and [`crate::envelope::StateEnvelope`].
 
 use std::sync::Arc;
 
-use crate::envelope::SketchEnvelope;
+use crate::envelope::StateEnvelope;
 
 /// Host-neutral input to [`crate::precompute::Precompute::observe`].
 ///
@@ -89,7 +89,7 @@ pub struct SourceDescriptor {
 }
 
 /// A single string-string label pair. Mirrors the `repeated KeyValue`
-/// field in the `SketchEnvelope` proto.
+/// field in the `StateEnvelope` proto.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct KeyValue {
     /// Label key.
@@ -168,7 +168,7 @@ pub struct ObservationValue {
     /// upstream that should be merged or delta-applied via
     /// [`crate::precompute::Precompute::observe_envelope`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub envelope: Option<Box<SketchEnvelope>>,
+    pub envelope: Option<Box<StateEnvelope>>,
 }
 
 impl ObservationValue {
@@ -201,7 +201,7 @@ impl ObservationValue {
 
     /// Construct an `ObservationValue` of
     /// [`ObservationValueKind::Envelope`].
-    pub fn envelope(env: SketchEnvelope) -> Self {
+    pub fn envelope(env: StateEnvelope) -> Self {
         Self {
             kind: ObservationValueKind::Envelope,
             envelope: Some(Box::new(env)),
@@ -249,7 +249,7 @@ mod tests {
         assert_eq!(o_bytes.value.kind, ObservationValueKind::Bytes);
         assert_eq!(o_bytes.value.bytes, vec![1, 2, 3]);
 
-        let env = SketchEnvelope {
+        let env = StateEnvelope {
             schema_version: 1,
             sketch_type: SketchType::DDSketch,
             ..Default::default()

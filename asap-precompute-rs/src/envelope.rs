@@ -95,7 +95,7 @@ impl SketchType {
 /// `payload` is the sketch's ASAPv1 envelope bytes and is what
 /// [`crate::precompute::Precompute::observe_envelope`] merges.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct SketchEnvelope {
+pub struct StateEnvelope {
     /// Wire schema version. Adapters
     /// reject envelopes whose version exceeds the highest version
     /// they understand.
@@ -170,7 +170,7 @@ mod tests {
 
     #[test]
     fn sketch_envelope_serde_round_trip() {
-        let env = SketchEnvelope {
+        let env = StateEnvelope {
             schema_version: 1,
             sketch_type: SketchType::DDSketch,
             view: Some(Arc::new(ViewIdentity {
@@ -198,7 +198,7 @@ mod tests {
             }),
         };
         let json = serde_json::to_string(&env).expect("serialize");
-        let decoded: SketchEnvelope = serde_json::from_str(&json).expect("deserialize");
+        let decoded: StateEnvelope = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(env, decoded);
     }
 }

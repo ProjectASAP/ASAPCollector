@@ -1,7 +1,7 @@
 //! Count-aligned windows for a fair streaming comparison. No wall-clock flush races.
 use super::profile::{self, Category};
 use asap_precompute_rs::{
-    envelope::{SketchEnvelope, SketchType},
+    envelope::{StateEnvelope, SketchType},
     observation::{KeyValue, Observation},
     otap::codec::{decode_pdata_to_observations, encode_envelopes_to_pdata},
     precompute::{QuantileSketch, Sketch},
@@ -53,8 +53,8 @@ impl Meta {
             started_ns: get("bench.started_ns")?,
         })
     }
-    pub fn envelope(self, value: f64) -> SketchEnvelope {
-        SketchEnvelope {
+    pub fn envelope(self, value: f64) -> StateEnvelope {
+        StateEnvelope {
             schema_version: 1,
             sketch_type: SketchType::Unspecified,
             view: None,

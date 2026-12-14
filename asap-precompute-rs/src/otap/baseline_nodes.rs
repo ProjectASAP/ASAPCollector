@@ -89,7 +89,7 @@ use crate::answers::{
     exact_answers, gauge, ks_distance, topk_of, CardinalityClassifier, CardinalityRules,
     DriftRules, DriftTracker, Event, ExactWindow, NoveltyTracker,
 };
-use crate::envelope::{SketchEnvelope, SketchType};
+use crate::envelope::{StateEnvelope, SketchType};
 use crate::matchers::ATTRIBUTE_KEY_LABEL;
 use crate::observation::{KeyValue, Observation, ObservationValueKind};
 use crate::window::window_end_ms;
@@ -163,7 +163,7 @@ pub struct ExactDetectorConfig {
 
 /// Adds up exact windows of one series into one.
 fn merge_exact(
-    windows: &VecDeque<SketchEnvelope>,
+    windows: &VecDeque<StateEnvelope>,
 ) -> Result<Vec<u8>, crate::precompute::PrecomputeError> {
     let mut merged = ExactWindow::default();
     for w in windows {
@@ -190,10 +190,10 @@ pub struct RawSinkConfig {
 }
 
 /// Open windows by window end, then series.
-type Windows = BTreeMap<u64, BTreeMap<String, (SketchEnvelope, ExactWindow)>>;
+type Windows = BTreeMap<u64, BTreeMap<String, (StateEnvelope, ExactWindow)>>;
 
 /// Removes and encodes every window ending at or before `until`.
-fn close(windows: &mut Windows, until: u64) -> Vec<SketchEnvelope> {
+fn close(windows: &mut Windows, until: u64) -> Vec<StateEnvelope> {
     let open = windows.split_off(&(until.saturating_add(1)));
     std::mem::replace(windows, open)
         .into_values()
@@ -208,7 +208,7 @@ fn close(windows: &mut Windows, until: u64) -> Vec<SketchEnvelope> {
 
 async fn send(
     encoder: &mut OtapSketchEncoder,
-    envs: &[SketchEnvelope],
+    envs: &[StateEnvelope],
     effects: &mut local::EffectHandler<OtapPdata>,
 ) -> Result<(), Error> {
     if envs.is_empty() {
@@ -242,7 +242,7 @@ impl ExactBranch {
         }
         let start = end.saturating_sub(size);
         let state = self.windows.entry(end).or_default();
-        let template = |labels: Vec<KeyValue>| SketchEnvelope {
+        let template = |labels: Vec<KeyValue>| StateEnvelope {
             schema_version: 1,
             sketch_type: SketchType::Exact,
             labels,
@@ -284,7 +284,7 @@ impl ExactBranch {
         }
     }
 
-    fn close(&mut self, until: u64) -> Vec<SketchEnvelope> {
+    fn close(&mut self, until: u64) -> Vec<StateEnvelope> {
         let out = close(&mut self.windows, until);
         if let Some(end) = out.iter().map(|e| e.window_end_ms).max() {
             self.emitted_until = self.emitted_until.max(end);
@@ -352,7 +352,7 @@ struct ExactMerge {
 impl ExactMerge {
     /// Adds one source's window; returns false when the window was already
     /// emitted and the input is dropped as late.
-    fn add(&mut self, env: SketchEnvelope) -> Result<bool, crate::precompute::PrecomputeError> {
+    fn add(&mut self, env: StateEnvelope) -> Result<bool, crate::precompute::PrecomputeError> {
         if env.window_end_ms <= self.emitted_until {
             return Ok(false);
         }
@@ -371,7 +371,7 @@ impl ExactMerge {
 
     /// Every window all sources sent or that ended `grace` before `now`;
     /// sources send windows in order, so earlier windows are complete too.
-    fn due(&mut self, now: u64) -> Vec<SketchEnvelope> {
+    fn due(&mut self, now: u64) -> Vec<StateEnvelope> {
         let sources = self.config.sources;
         let complete = self
             .messages
@@ -443,7 +443,7 @@ impl local::Processor<OtapPdata> for ExactMerge {
             .iter()
             .map(|e| (e.window_end_ms, e.window_start_ms))
             .collect();
-        let timing: Vec<SketchEnvelope> = windows
+        let timing: Vec<StateEnvelope> = windows
             .into_iter()
             .flat_map(|(end, start)| {
                 let arrived = self.arrived.remove(&end).unwrap_or(now);
@@ -466,7 +466,7 @@ struct ExactDetector {
 
 impl ExactDetector {
     /// Answers and events of one merged window.
-    fn answer(&mut self, mut template: SketchEnvelope) -> (Vec<SketchEnvelope>, Vec<Event>) {
+    fn answer(&mut self, mut template: StateEnvelope) -> (Vec<StateEnvelope>, Vec<Event>) {
         let (mut out, mut events) = (Vec::new(), Vec::new());
         let Ok(mut w) = ExactWindow::decode(&template.payload) else {
             return (out, events);
@@ -502,9 +502,9 @@ impl ExactDetector {
     /// Exact KS distance of a window's sorted values from the previous windows.
     fn drift(
         &mut self,
-        template: &SketchEnvelope,
+        template: &StateEnvelope,
         sorted: Vec<f64>,
-    ) -> (Vec<SketchEnvelope>, Option<Event>) {
+    ) -> (Vec<StateEnvelope>, Option<Event>) {
         let window = self.baselines.entry(series_key(template)).or_default();
         let mut result = (Vec::new(), None);
         if window.len() >= 3 && sorted.len() as u64 >= self.drift.rules.min_points {
@@ -761,7 +761,7 @@ impl RawSink {
     /// ended 10 graces ago: then `asap.raw.unacknowledged` counts the points
     /// still waiting and the delay is the time of the report. The source sends
     /// points in time order.
-    fn due(&mut self, now: u64) -> Vec<SketchEnvelope> {
+    fn due(&mut self, now: u64) -> Vec<StateEnvelope> {
         let grace = self.config.grace.as_millis() as u64;
         let size = self.config.window.as_millis() as u64;
         let ready: Vec<u64> = self
@@ -790,7 +790,7 @@ impl RawSink {
             } else {
                 w.last_ack_ms
             };
-            let template = SketchEnvelope {
+            let template = StateEnvelope {
                 window_start_ms: end - size,
                 window_end_ms: end,
                 count: w.transit_s.len() as u64,
@@ -1065,7 +1065,7 @@ mod tests {
         }
     }
 
-    fn get(out: &[SketchEnvelope], metric: &str, extra: (&str, &str)) -> Option<f64> {
+    fn get(out: &[StateEnvelope], metric: &str, extra: (&str, &str)) -> Option<f64> {
         out.iter()
             .find(|e| {
                 e.metric_name == metric
@@ -1286,7 +1286,7 @@ mod tests {
         assert!(out.iter().all(|e| e.window_end_ms == 60_000));
     }
 
-    fn branch_window(ts: u64) -> SketchEnvelope {
+    fn branch_window(ts: u64) -> StateEnvelope {
         let mut b = branch();
         b.observe(&point(ts, "/a", "u0", 1.0));
         b.close(u64::MAX).remove(0)
@@ -1365,7 +1365,7 @@ mod tests {
             let mut w = ExactWindow::default();
             *w.counts.entry(route.to_string()).or_default() += n;
             w.points = n;
-            SketchEnvelope {
+            StateEnvelope {
                 metric_name: "m".into(),
                 window_start_ms: end - 60_000,
                 window_end_ms: end,

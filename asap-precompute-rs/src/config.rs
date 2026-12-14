@@ -227,16 +227,16 @@ pub struct PrecomputeConfig {
     pub max_series: u64,
     /// Controls behavior when [`Self::max_series`] is exceeded.
     pub on_overflow: OnOverflow,
-    /// Metric name to stamp onto every [`crate::envelope::SketchEnvelope`]
+    /// Metric name to stamp onto every [`crate::envelope::StateEnvelope`]
     /// emitted by `tick`.
     ///
     /// A per-processor `MetricName` config knob. The runtime
-    /// copies it verbatim into [`crate::envelope::SketchEnvelope::metric_name`]
+    /// copies it verbatim into [`crate::envelope::StateEnvelope::metric_name`]
     /// so `Adapter::encode` can set `pmetric::Metric.Name()` without
     /// a side-channel label hack.
     pub metric_name: String,
     /// OTel aggregation-temporality enum to stamp onto every
-    /// [`crate::envelope::SketchEnvelope`] emitted by `tick`:
+    /// [`crate::envelope::StateEnvelope`] emitted by `tick`:
     /// 0 = unspecified, 1 = delta, 2 = cumulative.
     ///
     /// Stored as `i32` (not the OTel enum type) to keep the runtime
@@ -247,7 +247,7 @@ pub struct PrecomputeConfig {
     pub temporality: i32,
     /// Whether resource-scope attributes participate in series-key
     /// construction (and whether they are carried through to the
-    /// emitted [`crate::envelope::SketchEnvelope::resource_labels`]).
+    /// emitted [`crate::envelope::StateEnvelope::resource_labels`]).
     ///
     /// The zero value (`false`) means "include resource attrs" — the
     /// runtime's default and the shape today's DDSketch processor
@@ -261,7 +261,7 @@ pub struct PrecomputeConfig {
     /// with an empty Resource. Setting this knob to `true` makes the
     /// runtime mirror that behavior: cross-resource observations with
     /// the same dp-labels collapse into a single series, and the
-    /// emitted [`crate::envelope::SketchEnvelope::resource_labels`] is
+    /// emitted [`crate::envelope::StateEnvelope::resource_labels`] is
     /// empty.
     ///
     /// Naming note: the field is stated as `omit_*` rather than

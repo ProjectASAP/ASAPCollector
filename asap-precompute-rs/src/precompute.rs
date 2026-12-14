@@ -8,7 +8,7 @@ use std::time::Duration;
 use thiserror::Error;
 
 use crate::config::{PrecomputeConfig, PrecomputeConfigSet};
-use crate::envelope::{SketchEnvelope, SketchType};
+use crate::envelope::{StateEnvelope, SketchType};
 use crate::matchers::series_attrs;
 use crate::observation::{KeyValue, Observation, ObservationValueKind};
 use crate::window::{ClosedWindow, SeriesEntry, WindowState};
@@ -216,7 +216,7 @@ pub trait Precompute: Send + Sync {
     ///
     /// The envelope's bytes are NEVER expanded to scalar samples
     /// (bandwidth invariant).
-    fn observe_envelope(&self, env: &SketchEnvelope) -> Result<(), PrecomputeError>;
+    fn observe_envelope(&self, env: &StateEnvelope) -> Result<(), PrecomputeError>;
 
     /// Returns the envelopes of every window closed since the last call,
     /// ready for emit: windows a later sample closed, plus the open
@@ -224,13 +224,13 @@ pub trait Precompute: Send + Sync {
     ///
     /// `now_ms` is the time the caller (e.g. an idle timer) considers
     /// "now"; a window `(start, end]` is due once `now_ms > end`.
-    fn tick(&self, now_ms: u64) -> Vec<SketchEnvelope>;
+    fn tick(&self, now_ms: u64) -> Vec<StateEnvelope>;
 
     /// Returns the envelopes of the windows later samples closed since
     /// the last call, without closing any window by time. A host calls
     /// it after each batch; idle windows wait for [`Self::tick`]. The
     /// default returns nothing, for runtimes that only close by time.
-    fn take_closed(&self) -> Vec<SketchEnvelope> {
+    fn take_closed(&self) -> Vec<StateEnvelope> {
         Vec::new()
     }
 
@@ -243,7 +243,7 @@ pub trait Precompute: Send + Sync {
     /// when `now_ms` is past its end, which would leave mid-window data
     /// behind on early termination. After `drain` a sample in the
     /// drained window is late, as after any close.
-    fn drain(&self) -> Vec<SketchEnvelope>;
+    fn drain(&self) -> Vec<StateEnvelope>;
 
     /// Atomically swaps the active config.
     ///
@@ -383,13 +383,13 @@ impl PrecomputeImpl {
     }
 
     /// Walks the closed windows' series, serializes each into a
-    /// [`SketchEnvelope`], and
+    /// [`StateEnvelope`], and
     /// updates the rolling stats counters.
     fn emit_closed_windows(
         &self,
         closed: Vec<ClosedWindow>,
         last_tick_ms: u64,
-    ) -> Vec<SketchEnvelope> {
+    ) -> Vec<StateEnvelope> {
         if closed.is_empty() {
             return Vec::new();
         }
@@ -420,13 +420,13 @@ impl PrecomputeImpl {
     }
 
     /// Turns a closed series entry of window `rng` = `(start, end]` into
-    /// [`SketchEnvelope`]s.
+    /// [`StateEnvelope`]s.
     fn serialize_series(
         &self,
         entry: &SeriesEntry,
         cfg: &PrecomputeConfig,
         rng: [u64; 2],
-    ) -> Result<Vec<SketchEnvelope>, PrecomputeError> {
+    ) -> Result<Vec<StateEnvelope>, PrecomputeError> {
         // Base labels shared by both output modes (series attrs + optional
         // operator-visibility window stats).
         let mut base_labels = series_attrs(&entry.labels, &cfg.aggregate_by);
@@ -459,7 +459,7 @@ impl PrecomputeImpl {
                 .map(|p| {
                     let mut labels = base_labels.clone();
                     labels.extend(p.labels);
-                    SketchEnvelope {
+                    StateEnvelope {
                         schema_version: 1,
                         sketch_type: cfg.sketch_type,
                         view: None,
@@ -486,7 +486,7 @@ impl PrecomputeImpl {
         if payload.is_empty() {
             return Ok(Vec::new());
         }
-        Ok(vec![SketchEnvelope {
+        Ok(vec![StateEnvelope {
             schema_version: 1,
             sketch_type: cfg.sketch_type,
             view: None,
@@ -561,7 +561,7 @@ impl Precompute for PrecomputeImpl {
         result
     }
 
-    fn observe_envelope(&self, env: &SketchEnvelope) -> Result<(), PrecomputeError> {
+    fn observe_envelope(&self, env: &StateEnvelope) -> Result<(), PrecomputeError> {
         if self.closed.load(Ordering::Acquire) {
             return Err(PrecomputeError::Other("instance is closed".into()));
         }
@@ -600,7 +600,7 @@ impl Precompute for PrecomputeImpl {
         result
     }
 
-    fn tick(&self, now_ms: u64) -> Vec<SketchEnvelope> {
+    fn tick(&self, now_ms: u64) -> Vec<StateEnvelope> {
         let cfg = match self.shared_config() {
             Some(c) => c,
             None => return Vec::new(),
@@ -609,13 +609,13 @@ impl Precompute for PrecomputeImpl {
         self.emit_closed_windows(closed, now_ms)
     }
 
-    fn take_closed(&self) -> Vec<SketchEnvelope> {
+    fn take_closed(&self) -> Vec<StateEnvelope> {
         let closed = self.lock_state().window.take_closed();
         let last_tick_ms = closed.last().map_or(0, |w| w.end_ms);
         self.emit_closed_windows(closed, last_tick_ms)
     }
 
-    fn drain(&self) -> Vec<SketchEnvelope> {
+    fn drain(&self) -> Vec<StateEnvelope> {
         let closed = self.lock_state().window.drain();
         let now_ms = closed.last().map_or(0, |w| w.end_ms);
         self.emit_closed_windows(closed, now_ms)

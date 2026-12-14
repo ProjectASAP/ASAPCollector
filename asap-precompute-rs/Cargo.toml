@@ -32,7 +32,7 @@ arrow-array = { version = "58.3", optional = true }
 arrow-schema = { version = "58.3", optional = true }
 # Real OTAP Dataflow engine + pdata crates, for `otap::processor` /
 # `otap::codec` (the `AsapSketchesProcessor` node + its direct
-# `SketchEnvelope <-> OtapPdata` binding). Plain git dependencies on
+# `StateEnvelope <-> OtapPdata` binding). Plain git dependencies on
 # named packages inside `open-telemetry/otel-arrow`'s own Cargo
 # workspace — Cargo clones the whole repo and resolves each named
 # package's own `workspace = true` deps against *that* clone's
@@ -84,7 +84,7 @@ default = []
 otap = ["dep:arrow-array", "dep:arrow-schema"]
 # Enables `otap::processor`/`otap::codec` — the real
 # `local::Processor<OtapPdata>` node (`AsapSketchesProcessor`) and its
-# direct `SketchEnvelope <-> OtapPdata` binding, registered via
+# direct `StateEnvelope <-> OtapPdata` binding, registered via
 # `linkme` under `urn:asap:processor:asap_sketches`. Pulls in the real
 # OTAP Dataflow engine/pdata crates (via git, see the dependency
 # comments above) — heavier and slower to build than plain `otap`

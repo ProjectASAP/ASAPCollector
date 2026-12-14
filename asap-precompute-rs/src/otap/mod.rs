@@ -2,7 +2,7 @@
 //!
 //! With `otap-engine`, [`codec`] binds sketch envelopes directly to native
 //! `OtapPdata`: sketch records are OTLP Summary data points carrying ASAPv1
-//! bytes from `asap_sketchlib` in `SummaryDpAttrs["sketch.envelope"]`; scalar
+//! bytes from `asap_sketchlib` in `SummaryDpAttrs["asap.state"]`; scalar
 //! estimates are Gauge number data points. [`processor`] registers the
 //! hand-configured `asap_sketches` processor; [`collector_views`],
 //! [`raw_forward`] and [`views_file`] run an installed plan's collector
@@ -39,6 +39,6 @@ pub mod window_merge;
 
 pub use config::{ConfigError, PluginConfig, SketchDispatch};
 pub use schema::{
-    ATTR_ENVELOPE, ATTR_SCHEMA_VERSION, ATTR_SERIES_ID, ATTR_SKETCH_SIZE, ATTR_SKETCH_TYPE,
+    ATTR_STATE, ATTR_SCHEMA_VERSION, ATTR_SERIES_ID, ATTR_SKETCH_SIZE, ATTR_SKETCH_TYPE,
     ATTR_WINDOW_END_MS, ATTR_WINDOW_START_MS, SERIES_SCOPE_NAME,
 };

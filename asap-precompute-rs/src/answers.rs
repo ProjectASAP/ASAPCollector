@@ -22,7 +22,7 @@
 //!   overestimate is at most e/w * N with probability 1 - e^-depth.
 use std::collections::{HashMap, HashSet};
 
-use crate::envelope::{SketchEnvelope, SketchType};
+use crate::envelope::{StateEnvelope, SketchType};
 use crate::observation::KeyValue;
 use crate::precompute::{CardinalitySketch, FrequencySketch, PrecomputeError, QuantileSketch};
 use crate::sketches::{CMSHeapWrapper, HLLWrapper, KLLWrapper};
@@ -39,17 +39,17 @@ pub fn kll_rank_error(k: usize) -> f64 {
 
 /// One scalar answer for a window, ready for the OTAP encoder.
 pub fn gauge(
-    template: &SketchEnvelope,
+    template: &StateEnvelope,
     metric: &str,
     method: &str,
     extra: &[(&str, String)],
     value: f64,
-) -> SketchEnvelope {
+) -> StateEnvelope {
     let mut labels = template.labels.clone();
     labels.push(KeyValue::new("metric", template.metric_name.clone()));
     labels.push(KeyValue::new("method", method));
     labels.extend(extra.iter().map(|(k, v)| KeyValue::new(*k, v.clone())));
-    SketchEnvelope {
+    StateEnvelope {
         schema_version: 1,
         sketch_type: SketchType::Unspecified,
         // An answer is not a state of the view it was read from.
@@ -69,11 +69,11 @@ pub fn gauge(
 }
 
 fn bounded(
-    template: &SketchEnvelope,
+    template: &StateEnvelope,
     metric: &str,
     extra: &[(&str, String)],
     [estimate, lower, upper]: [f64; 3],
-) -> Vec<SketchEnvelope> {
+) -> Vec<StateEnvelope> {
     [("estimate", estimate), ("lower", lower), ("upper", upper)]
         .into_iter()
         .map(|(bound, v)| {
@@ -87,10 +87,10 @@ fn bounded(
 /// Answers from one merged sketch window. `quantiles` applies to KLL, `k` to
 /// top-k. Other sketch types produce no answers.
 pub fn sketch_answers(
-    env: &SketchEnvelope,
+    env: &StateEnvelope,
     quantiles: &[f64],
     k: usize,
-) -> Result<Vec<SketchEnvelope>, PrecomputeError> {
+) -> Result<Vec<StateEnvelope>, PrecomputeError> {
     let mut out = vec![gauge(env, "asap.points", "sketch", &[], env.count as f64)];
     match env.sketch_type {
         SketchType::KLLSketch => {
@@ -217,11 +217,11 @@ impl ExactWindow {
 
 /// Exact answers in the same shape as [`sketch_answers`].
 pub fn exact_answers(
-    template: &SketchEnvelope,
+    template: &StateEnvelope,
     window: &mut ExactWindow,
     quantiles: &[f64],
     k: usize,
-) -> Vec<SketchEnvelope> {
+) -> Vec<StateEnvelope> {
     let e = |metric: &str, extra: &[(&str, String)], v: f64| {
         let mut labels = extra.to_vec();
         labels.push(("bound", "estimate".into()));
@@ -323,12 +323,12 @@ impl DriftTracker {
     /// Records one window's distance from its baseline.
     pub fn observe(
         &mut self,
-        template: &SketchEnvelope,
+        template: &StateEnvelope,
         method: &str,
         ks: f64,
         baseline_p50: f64,
         current_p50: f64,
-    ) -> (Vec<SketchEnvelope>, Option<Event>) {
+    ) -> (Vec<StateEnvelope>, Option<Event>) {
         let drift = ks > self.rules.ks_threshold;
         let out = vec![
             gauge(template, "asap.drift.ks", method, &[], ks),
@@ -378,8 +378,8 @@ impl DriftTracker {
 }
 
 /// The `(key, count)` of every `asap.topk` estimate in `answers`, by rank.
-pub fn topk_of(answers: &[SketchEnvelope]) -> Vec<(String, f64)> {
-    let label = |e: &SketchEnvelope, k: &str| {
+pub fn topk_of(answers: &[StateEnvelope]) -> Vec<(String, f64)> {
+    let label = |e: &StateEnvelope, k: &str| {
         e.labels
             .iter()
             .find(|kv| kv.key == k)
@@ -485,10 +485,10 @@ impl NoveltyTracker {
     /// New heavy hitters in this window's `top` (key, count), as gauges and events.
     pub fn observe(
         &mut self,
-        template: &SketchEnvelope,
+        template: &StateEnvelope,
         method: &str,
         top: &[(String, f64)],
-    ) -> (Vec<SketchEnvelope>, Vec<Event>) {
+    ) -> (Vec<StateEnvelope>, Vec<Event>) {
         let key = format!("{}|{:?}", template.metric_name, template.labels);
         let window = self.history.entry(key).or_default();
         let (mut out, mut events) = (Vec::new(), Vec::new());
@@ -544,7 +544,7 @@ mod classifier_tests {
     #[test]
     fn novelty_after_three_windows() {
         let mut t = NoveltyTracker::new(5);
-        let s = SketchEnvelope {
+        let s = StateEnvelope {
             metric_name: "m".into(),
             ..Default::default()
         };
@@ -568,7 +568,7 @@ mod classifier_tests {
         let ks = ks_distance(shifted, uniform, &xs);
         assert!((ks - 0.3).abs() < 1e-9, "{ks}");
         let mut t = DriftTracker::default();
-        let s = SketchEnvelope {
+        let s = StateEnvelope {
             metric_name: "m".into(),
             ..Default::default()
         };
@@ -584,15 +584,15 @@ mod classifier_tests {
             .contains("back"));
     }
 
-    fn attr(key: &str) -> SketchEnvelope {
-        SketchEnvelope {
+    fn attr(key: &str) -> StateEnvelope {
+        StateEnvelope {
             metric_name: "m".into(),
             labels: vec![KeyValue::new("attribute.key", key)],
             ..Default::default()
         }
     }
 
-    fn state(out: &[SketchEnvelope]) -> String {
+    fn state(out: &[StateEnvelope]) -> String {
         out.iter()
             .find(|e| e.metric_name == "asap.cardinality.state" && e.value == 1.0)
             .and_then(|e| e.labels.iter().find(|kv| kv.key == "state"))
@@ -627,10 +627,10 @@ mod tests {
     use crate::precompute::Sketch;
 
     fn find<'a>(
-        out: &'a [SketchEnvelope],
+        out: &'a [StateEnvelope],
         metric: &str,
         labels: &[(&str, &str)],
-    ) -> &'a SketchEnvelope {
+    ) -> &'a StateEnvelope {
         out.iter()
             .find(|e| {
                 e.metric_name == metric
@@ -650,7 +650,7 @@ mod tests {
             sk.update(v);
             exact.values.push(v);
         }
-        let env = SketchEnvelope {
+        let env = StateEnvelope {
             sketch_type: SketchType::KLLSketch,
             payload: sk.snapshot().unwrap(),
             count: 100_000,
@@ -684,11 +684,11 @@ mod tests {
             hll.update(&i.to_le_bytes());
             heap.update(format!("k{}", i % 7 % 3).as_bytes(), 1);
         }
-        let base = SketchEnvelope {
+        let base = StateEnvelope {
             count: 20_000,
             ..Default::default()
         };
-        let hll_env = SketchEnvelope {
+        let hll_env = StateEnvelope {
             sketch_type: SketchType::HLLSketch,
             payload: hll.snapshot().unwrap(),
             ..base.clone()
@@ -698,7 +698,7 @@ mod tests {
         let hi = find(&out, "asap.distinct", &[("bound", "upper")]).value;
         assert!(lo < 20_000.0 && 20_000.0 < hi, "{lo} {hi}");
 
-        let heap_env = SketchEnvelope {
+        let heap_env = StateEnvelope {
             sketch_type: SketchType::CountMinSketchWithHeap,
             payload: heap.snapshot().unwrap(),
             ..base
@@ -820,11 +820,11 @@ impl CardinalityClassifier {
     /// returns its state gauge plus an event when the state changed.
     pub fn observe(
         &mut self,
-        template: &SketchEnvelope,
+        template: &StateEnvelope,
         method: &str,
         distinct: f64,
         points: u64,
-    ) -> (Vec<SketchEnvelope>, Option<Event>) {
+    ) -> (Vec<StateEnvelope>, Option<Event>) {
         if points < self.rules.min_points {
             return (Vec::new(), None);
         }

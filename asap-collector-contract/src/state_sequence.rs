@@ -30,7 +30,7 @@ impl StateSequence {
     }
 
     /// `state_bytes` behind this record's sequence frame, the bytes of its
-    /// `sketch.envelope`:
+    /// `asap.state`:
     ///
     /// ```text
     /// [ 0xA1 | flags:u8 (bit 0: delta) | sequence:uleb128

@@ -396,7 +396,7 @@ fn observe_envelope_merges_into_the_window_holding_its_end() {
         Some(Box::new(FakeObserver)),
     );
 
-    let env = asap_precompute_rs::SketchEnvelope {
+    let env = asap_precompute_rs::StateEnvelope {
         schema_version: 1,
         sketch_type: SketchType::DDSketch,
         resource_labels: vec![KeyValue::new("service.name", "checkout")],
@@ -539,7 +539,7 @@ fn sample_at(ts: u64) -> Observation {
 }
 
 /// `(window_start_ms, window_end_ms, count)` of each emitted envelope.
-fn windows(envs: &[asap_precompute_rs::SketchEnvelope]) -> Vec<(u64, u64, u64)> {
+fn windows(envs: &[asap_precompute_rs::StateEnvelope]) -> Vec<(u64, u64, u64)> {
     let mut out: Vec<_> = envs
         .iter()
         .map(|e| (e.window_start_ms, e.window_end_ms, e.count))
@@ -627,7 +627,7 @@ fn envelopes_of_one_window_from_several_sources_merge_in_any_order() {
     // A merge stage: a source's next window must not close the window
     // another source has not sent yet.
     let p = ten_second_windows();
-    let env = |end: u64, source: &str| asap_precompute_rs::SketchEnvelope {
+    let env = |end: u64, source: &str| asap_precompute_rs::StateEnvelope {
         schema_version: 1,
         sketch_type: SketchType::DDSketch,
         labels: vec![KeyValue::new("k", "a")],
