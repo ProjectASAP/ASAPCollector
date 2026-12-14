@@ -274,8 +274,8 @@ impl DataStore for WindowStore {
 }
 
 impl ViewExecutor {
-    /// Compiles `views`' sub-DAG with every output as a root, and groups the
-    /// outputs by source metric and tumbling width. Fails on a view whose
+    /// Compiles `views`' sub-DAG with every view as a root, and groups the
+    /// views by source metric and tumbling width. Fails on a view whose
     /// states the collector cannot encode.
     pub fn new(views: &CollectorViews) -> Result<Self, Error> {
         Self::with_instance_id(views, random_instance_id())
@@ -2092,7 +2092,6 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(100.into());
-        file["outputs"].as_array_mut().unwrap().push(100.into());
         file.to_string()
     }
 
@@ -2414,7 +2413,6 @@ mod tests {
         edge["consumer"] = 5.into();
         file["dag"]["edges"].as_array_mut().unwrap().push(edge);
         file["dag"]["roots"] = serde_json::json!([1, 2, 3, 5]);
-        file["outputs"] = serde_json::json!([1, 2, 3, 5]);
         let file = file.to_string();
 
         let views = super::super::views_file::parse(&file).expect("four views load");

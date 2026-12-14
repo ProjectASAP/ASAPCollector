@@ -67,7 +67,7 @@ pub struct CollectorView {
 /// A loaded and checked `collector-views.json`.
 #[derive(Debug, Clone)]
 pub struct CollectorViews {
-    /// One per output, in `outputs` order.
+    /// One per root of the sub-DAG (`dag.roots`), in that order.
     pub views: Vec<CollectorView>,
     /// The file's collector sub-DAG, which the executor compiles.
     pub dag: PhysicalASAPDAG,
@@ -109,10 +109,10 @@ pub enum CollectorViewsError {
     /// The sub-DAG is not a valid installable DAG.
     #[error("collector_views: {0}")]
     InvalidDag(#[from] InstallableDagError),
-    /// An output is not a materialized view of the sub-DAG.
-    #[error("collector_views: output {node} is not a materialized view of the sub-DAG")]
-    OutputNotAView {
-        /// The output's node id.
+    /// A root of the sub-DAG is not a materialized view of it.
+    #[error("collector_views: root {node} is not a materialized view of the sub-DAG")]
+    RootNotAView {
+        /// The root's node id.
         node: PhysicalASAPNodeId,
     },
     /// A node, or one of its arguments, is outside the collector's
@@ -173,21 +173,22 @@ pub fn parse(text: &str) -> Result<CollectorViews, CollectorViewsError> {
         file.dag.nodes.iter().map(|node| (node.id, node)).collect();
     let capabilities = collector_capabilities();
     let views = file
-        .outputs
+        .dag
+        .roots
         .iter()
-        .map(|&output| {
+        .map(|&root| {
             let view = materialized
                 .iter()
-                .find(|view| view.node_id == output)
-                .ok_or(CollectorViewsError::OutputNotAView { node: output })?;
+                .find(|view| view.node_id == root)
+                .ok_or(CollectorViewsError::RootNotAView { node: root })?;
             let identity = ViewIdentity {
                 plan_id: file.plan_id.clone(),
-                node_id: output as u64,
+                node_id: root as u64,
                 view_state_key: serde_json::to_string(view.view_state_key())?,
             };
             leaf_view(
                 &nodes,
-                nodes[&output],
+                nodes[&root],
                 &capabilities,
                 identity,
                 view.retention_ms(),
@@ -708,11 +709,11 @@ mod tests {
     }
 
     #[test]
-    fn an_output_that_is_not_a_view_is_refused() {
-        let text = q01_with(|f| f["outputs"] = serde_json::json!([0]));
+    fn a_root_that_is_not_a_view_is_refused() {
+        let text = q01_with(|f| f["dag"]["roots"] = serde_json::json!([0]));
         assert!(matches!(
             parse(&text),
-            Err(CollectorViewsError::OutputNotAView { node: 0 })
+            Err(CollectorViewsError::RootNotAView { node: 0 })
         ));
     }
 
