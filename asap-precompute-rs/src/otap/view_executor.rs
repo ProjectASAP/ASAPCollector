@@ -154,7 +154,8 @@ struct Series {
     prometheus_labels: Vec<KeyValue>,
     source: Arc<SourceDescriptor>,
     /// The latest window end (ms), over the groups, that holds a sample of
-    /// it; once every group has closed it, the series is evicted.
+    /// it; once every group has closed the window after it, the series is
+    /// evicted.
     last_window_end_ms: u64,
 }
 
@@ -610,8 +611,12 @@ impl SourceMetric {
         id
     }
 
-    /// Evicts every series whose windows have all closed, in every group;
-    /// none while a late run is open, which may hold any series.
+    /// Evicts every series absent for a whole window: the window after its
+    /// last one, of the widest group, has closed in every group. A series
+    /// seen in every window is never evicted, so it is interned once, even
+    /// when its next sample comes in a later request than the one that
+    /// closes its window. None while a late run is open, which may hold any
+    /// series.
     fn evict_closed_series(&mut self) {
         if self.groups.iter().any(|g| !g.late_runs.is_empty()) {
             return;
@@ -622,11 +627,12 @@ impl SourceMetric {
             .map(|g| g.closed_through_ms)
             .min()
             .unwrap_or(0);
+        let widest_ms = self.groups.iter().map(|g| g.width_ms).max().unwrap_or(0);
         let evicted = self.free_ids.len();
         for (id, slot) in self.series.iter_mut().enumerate() {
             if slot
                 .as_ref()
-                .is_some_and(|s| s.last_window_end_ms <= closed_through_ms)
+                .is_some_and(|s| s.last_window_end_ms + widest_ms <= closed_through_ms)
             {
                 let series = slot.take().expect("checked");
                 self.ids.remove(&series.key);
@@ -2116,9 +2122,9 @@ mod tests {
         }
     }
 
-    /// A series is evicted once every window holding it has closed, and its
-    /// id reused by the next new series; a series seen again is interned
-    /// anew and its states keep its own attributes.
+    /// A series is evicted once the window after its last one has closed,
+    /// and its id reused by the next new series; a series seen again is
+    /// interned anew and its states keep its own attributes.
     #[test]
     fn closed_series_are_evicted_and_ids_reused() {
         let views = super::super::views_file::parse(Q01).unwrap();
@@ -2126,15 +2132,15 @@ mod tests {
         executor.observe(&sample(0, T - 1_000, 1.0));
         executor.observe(&sample(1, T - 1_000, 2.0));
         states(executor.flush());
-        // Series 2 only, in the next window: 0 and 1 are evicted.
-        executor.observe(&sample(2, T + 1_000, 3.0));
+        // Series 2 only, two windows later: 0 and 1 are evicted.
+        executor.observe(&sample(2, T + 6_000, 3.0));
         assert_eq!(states(executor.flush()).len(), 2);
         let metric = &executor.metrics["data"];
         assert_eq!(metric.ids.len(), 1);
         assert_eq!(metric.series.iter().flatten().count(), 1);
         assert_eq!(metric.free_ids.len(), 2);
         // Series 1 again: it takes a freed id.
-        executor.observe(&sample(1, T + 2_000, 4.0));
+        executor.observe(&sample(1, T + 7_000, 4.0));
         let drained = states(executor.drain());
         assert_eq!(executor.metrics["data"].series.len(), 3);
         let mut labels: Vec<String> = drained
@@ -2283,7 +2289,6 @@ mod tests {
             drained[0].resource_labels,
             [KeyValue::new("service.name", "j0")]
         );
-        assert!(executor.metrics["data"].by_identity.is_empty(), "evicted");
     }
 
     /// Attribute sets that differ only in how their bytes split into keys,
@@ -2409,10 +2414,10 @@ mod tests {
         let l1: Attributes<'_> = &[("label_0", "l1")];
         decode(&mut executor, request(&[(none, l0, T - 1_000, 1.0)]));
         states(executor.flush());
-        // Series l1 in the next window takes l0's id once l0 is evicted.
-        decode(&mut executor, request(&[(none, l1, T + 1_000, 2.0)]));
+        // Series l1 two windows later takes l0's id once l0 is evicted.
+        decode(&mut executor, request(&[(none, l1, T + 6_000, 2.0)]));
         states(executor.flush());
-        decode(&mut executor, request(&[(none, l0, T + 2_000, 3.0)]));
+        decode(&mut executor, request(&[(none, l0, T + 7_000, 3.0)]));
         let metric = &executor.metrics["data"];
         assert_eq!(metric.series.iter().flatten().count(), 2);
         assert_eq!(metric.by_identity.len(), 2);
