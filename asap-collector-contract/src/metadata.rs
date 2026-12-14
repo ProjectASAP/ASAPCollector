@@ -9,10 +9,10 @@ pub const NODE_ID: &str = "asap.node_id";
 /// Metric metadata: the planner's `ViewStateKey` of the view, as JSON
 /// (string).
 pub const VIEW_STATE_KEY: &str = "asap.view_state_key";
-/// Metric metadata: the producer epoch, the sending collector instance's
+/// Metric metadata: the collector instance id, the sending collector instance's
 /// random start id, as decimal text (string). The rest of a state's
 /// state sequence is in the frame around its bytes ([`crate::StateSequence::frame`]).
-pub const PRODUCER_EPOCH: &str = "asap.producer_epoch";
+pub const COLLECTOR_INSTANCE_ID: &str = "asap.collector_instance_id";
 /// Data point attribute: the state's bytes behind its sequence frame.
 pub const ENVELOPE_ATTRIBUTE: &str = "sketch.envelope";
 /// A view's metric is named `<source metric>.asap_view.<node id>`

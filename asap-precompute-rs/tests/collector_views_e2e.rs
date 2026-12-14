@@ -471,7 +471,7 @@ fn stream(batches: u64) -> Vec<MetricsData> {
 /// states and their encoding may not.
 fn emitted_states(in_place: bool) -> Vec<MetricsData> {
     let views = planner_views::load(std::path::Path::new(FIXTURE)).unwrap();
-    let mut executor = ViewExecutor::with_epoch(&views, 42).unwrap();
+    let mut executor = ViewExecutor::with_instance_id(&views, 42).unwrap();
     let mut emitted: Vec<MetricsData> = Vec::new();
     let mut take = |closed: asap_precompute_rs::otap::view_executor::Closed| {
         assert!(closed.failures.is_empty(), "{:?}", closed.failures);
@@ -501,7 +501,7 @@ fn emitted_states(in_place: bool) -> Vec<MetricsData> {
 /// [`emitted_states`] are the golden bytes apart from their state sequence, whether
 /// the points are read in place (as the processor reads them) or as
 /// observations: with open-window emission off, every state is its window's
-/// full (sequence 0), and removing `asap.producer_epoch` from each metric's
+/// full (sequence 0), and removing `asap.collector_instance_id` from each metric's
 /// metadata and the full's sequence frame from each point's `sketch.envelope`
 /// leaves exactly the message the golden file holds (the file predates
 /// state sequences and is unchanged). Set `ASAP_UPDATE_GOLDEN=1` to rewrite the file from the
@@ -550,10 +550,10 @@ fn emitted_states_match_the_golden_bytes() {
 }
 
 /// Removes the state sequence of `data`'s collector view states, checking that each
-/// is a full of epoch `epoch`: the metric's `asap.producer_epoch` metadata
+/// is a full of collector instance `instance_id`: the metric's `asap.collector_instance_id` metadata
 /// and the full's sequence frame (`A1 00 00`) in front of the point's
 /// `sketch.envelope` bytes.
-fn strip_full_sequence_frame(data: &mut MetricsData, epoch: u64) {
+fn strip_full_sequence_frame(data: &mut MetricsData, instance_id: u64) {
     let text = |kv: &KeyValue| match kv.value.as_ref().and_then(|v| v.value.as_ref()) {
         Some(AnyValueKind::StringValue(s)) => Some(s.clone()),
         _ => None,
@@ -566,13 +566,13 @@ fn strip_full_sequence_frame(data: &mut MetricsData, epoch: u64) {
     {
         let before = metric.metadata.len();
         metric.metadata.retain(|kv| {
-            if kv.key != "asap.producer_epoch" {
+            if kv.key != "asap.collector_instance_id" {
                 return true;
             }
-            assert_eq!(text(kv), Some(epoch.to_string()));
+            assert_eq!(text(kv), Some(instance_id.to_string()));
             false
         });
-        assert_eq!(before, metric.metadata.len() + 1, "one producer epoch");
+        assert_eq!(before, metric.metadata.len() + 1, "one collector instance id");
         let Some(Data::Summary(summary)) = &mut metric.data else {
             panic!("a collector view's state is a Summary point");
         };

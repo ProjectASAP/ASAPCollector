@@ -193,7 +193,7 @@ mod tests {
             aggregation_temporality: 1,
             value: 88.0,
             state_sequence: Some(StateSequence {
-                producer_epoch: 9,
+                collector_instance_id: 9,
                 sequence: 2,
             }),
         };
