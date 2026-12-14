@@ -473,16 +473,16 @@ fn emitted_states(in_place: bool) -> Vec<MetricsData> {
     let views = planner_views::load(std::path::Path::new(FIXTURE)).unwrap();
     let mut executor = ViewExecutor::with_instance_id(&views, 42).unwrap();
     let mut emitted: Vec<MetricsData> = Vec::new();
-    let mut take = |closed: asap_precompute_rs::otap::view_executor::Closed| {
-        assert!(closed.failures.is_empty(), "{:?}", closed.failures);
+    let mut take = |emitted: asap_precompute_rs::otap::view_executor::Emitted| {
+        assert!(emitted.failures.is_empty(), "{:?}", emitted.failures);
         assert!(
-            closed.late_states.is_empty(),
+            emitted.late_states.is_empty(),
             "on-time data has no late samples"
         );
-        if closed.states.is_empty() {
+        if emitted.states.is_empty() {
             return;
         }
-        let mut data = otlp(encode_envelopes_to_pdata(&closed.states).unwrap());
+        let mut data = otlp(encode_envelopes_to_pdata(&emitted.states).unwrap());
         strip_full_sequence_frame(&mut data, 42);
         emitted.push(data);
     };

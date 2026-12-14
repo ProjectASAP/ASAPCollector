@@ -103,10 +103,12 @@ pub struct ViewCounts {
     pub rejected: u64,
 }
 
-/// The windows one call closed.
+/// The states one call emitted: closed windows, late runs and, for
+/// [`ViewExecutor::emit_open`], open windows' runs so far.
 #[derive(Debug, Default)]
-pub struct Closed {
-    /// One per (view, series) of each closed window.
+pub struct Emitted {
+    /// One per (view, series) of each closed window, and with
+    /// [`ViewExecutor::emit_open`] of each open window.
     pub states: Vec<SketchEnvelope>,
     /// One per (view, series) of each closed late run: the state of
     /// the window's late samples only, encoded as the window's own.
@@ -395,11 +397,11 @@ impl ViewExecutor {
     /// Sends the samples taken since the last flush to their windows' runs
     /// (late ones to late runs), then closes the windows they passed.
     /// Late runs stay open.
-    pub fn flush(&mut self) -> Closed {
-        let mut closed = Closed::default();
-        self.send(&mut closed);
-        self.finish_runs(&mut closed, false, false);
-        closed
+    pub fn flush(&mut self) -> Emitted {
+        let mut emitted = Emitted::default();
+        self.send(&mut emitted);
+        self.finish_runs(&mut emitted, false, false);
+        emitted
     }
 
     /// Like [`Self::flush`], then emits every open window's samples taken
@@ -407,11 +409,11 @@ impl ViewExecutor {
     /// it starts a new run, emitted at the next emission or the close as a
     /// delta on this one. The processor calls it every
     /// `open_window_emit_interval_ms`.
-    pub fn emit_open(&mut self) -> Closed {
-        let mut closed = Closed::default();
-        self.send(&mut closed);
-        self.finish_runs(&mut closed, false, true);
-        closed
+    pub fn emit_open(&mut self) -> Emitted {
+        let mut emitted = Emitted::default();
+        self.send(&mut emitted);
+        self.finish_runs(&mut emitted, false, true);
+        emitted
     }
 
     /// Makes the resource attributes `names` (OTLP names) labels of every
@@ -429,29 +431,29 @@ impl ViewExecutor {
     /// Like [`Self::flush`], then closes every window ending before the
     /// window holding `now_ms` (the processor's idle timer, `now_ms` already
     /// less its grace) and every late run.
-    pub fn close_idle(&mut self, now_ms: u64) -> Closed {
-        let mut closed = Closed::default();
-        self.send(&mut closed);
+    pub fn close_idle(&mut self, now_ms: u64) -> Emitted {
+        let mut emitted = Emitted::default();
+        self.send(&mut emitted);
         for group in self.metrics.values_mut().flat_map(|m| &mut m.groups) {
             let through = idle_closed_through_ms(now_ms, group.width_ms);
             group.closed_through_ms = group.closed_through_ms.max(through);
         }
-        self.finish_runs(&mut closed, true, false);
-        closed
+        self.finish_runs(&mut emitted, true, false);
+        emitted
     }
 
     /// Like [`Self::flush`], then closes every open window and late
     /// run (shutdown). A later sample of a drained window is late.
-    pub fn drain(&mut self) -> Closed {
-        let mut closed = Closed::default();
-        self.send(&mut closed);
+    pub fn drain(&mut self) -> Emitted {
+        let mut emitted = Emitted::default();
+        self.send(&mut emitted);
         for group in self.metrics.values_mut().flat_map(|m| &mut m.groups) {
             if let Some(&last) = group.windows.keys().next_back() {
                 group.closed_through_ms = group.closed_through_ms.max(last);
             }
         }
-        self.finish_runs(&mut closed, true, false);
-        closed
+        self.finish_runs(&mut emitted, true, false);
+        emitted
     }
 
     /// What each view did with its samples so far, in
@@ -461,7 +463,7 @@ impl ViewExecutor {
     }
 
     /// Sends every group's taken rows to their runs.
-    fn send(&mut self, closed: &mut Closed) {
+    fn send(&mut self, emitted: &mut Emitted) {
         for (name, metric) in &mut self.metrics {
             for group in &mut metric.groups {
                 group.send(
@@ -470,7 +472,7 @@ impl ViewExecutor {
                     &mut metric.codes,
                     &self.compiled,
                     &self.pool,
-                    &mut closed.failures,
+                    &mut emitted.failures,
                 );
             }
         }
@@ -482,7 +484,7 @@ impl ViewExecutor {
     /// `late_runs` every late run; encodes the states, each with the
     /// next number in its state sequence; and evicts the series no open window or
     /// late run holds.
-    fn finish_runs(&mut self, closed: &mut Closed, late_runs: bool, open: bool) {
+    fn finish_runs(&mut self, emitted: &mut Emitted, late_runs: bool, open: bool) {
         // (metric, group, window end, (run result, sample counts), is a
         // late run).
         let mut closing = Vec::new();
@@ -552,9 +554,9 @@ impl ViewExecutor {
                     Ok(states)
                 });
             match outcome {
-                Ok(states) if *late => closed.late_states.extend(states),
-                Ok(states) => closed.states.extend(states),
-                Err(error) => closed
+                Ok(states) if *late => emitted.late_states.extend(states),
+                Ok(states) => emitted.states.extend(states),
+                Err(error) => emitted
                     .failures
                     .push(format!("{name}, window ending {end}: {error}")),
             }
@@ -1321,9 +1323,9 @@ mod tests {
     }
 
     /// The states of a call that lost no window.
-    fn states(closed: Closed) -> Vec<SketchEnvelope> {
-        assert!(closed.failures.is_empty(), "{:?}", closed.failures);
-        closed.states
+    fn states(emitted: Emitted) -> Vec<SketchEnvelope> {
+        assert!(emitted.failures.is_empty(), "{:?}", emitted.failures);
+        emitted.states
     }
 
     fn series_key(resource: &[KeyValue], labels: &[KeyValue]) -> String {
@@ -1586,22 +1588,22 @@ mod tests {
             for obs in chunk {
                 executor.observe(obs);
             }
-            let closed = executor.flush();
-            assert!(closed.late_states.is_empty());
-            windows.extend(states(closed));
+            let emitted = executor.flush();
+            assert!(emitted.late_states.is_empty());
+            windows.extend(states(emitted));
         }
         for obs in &late {
             executor.observe(obs);
         }
-        let closed = executor.flush();
+        let emitted = executor.flush();
         assert!(
-            closed.late_states.is_empty(),
+            emitted.late_states.is_empty(),
             "a flush keeps late runs open"
         );
-        windows.extend(states(closed));
-        let closed = executor.drain();
-        let late_states = closed.late_states.clone();
-        windows.extend(states(closed));
+        windows.extend(states(emitted));
+        let emitted = executor.drain();
+        let late_states = emitted.late_states.clone();
+        windows.extend(states(emitted));
         assert_eq!(
             executor.counts(),
             [ViewCounts {
@@ -1730,9 +1732,9 @@ mod tests {
             executor.observe(obs);
         }
         all.extend(states(executor.flush()));
-        let closed = executor.drain();
-        all.extend(closed.late_states.clone());
-        all.extend(states(closed));
+        let emitted = executor.drain();
+        all.extend(emitted.late_states.clone());
+        all.extend(states(emitted));
         let mut by_state_sequence: Map<(u64, String, u64), Vec<SketchEnvelope>> = Map::new();
         for state in all {
             let key = (
@@ -1826,10 +1828,10 @@ mod tests {
         let mut executor = ViewExecutor::with_instance_id(&views, 3).unwrap();
         executor.observe(&sample(0, T - 3_000, 1.0));
         executor.observe(&sample(0, T + 2_000, 1.0));
-        let closed = states(executor.flush());
-        assert_eq!(closed.len(), 1, "window T closes");
+        let emitted = states(executor.flush());
+        assert_eq!(emitted.len(), 1, "window T closes");
         assert_eq!(
-            closed[0].state_sequence,
+            emitted[0].state_sequence,
             Some(StateSequence {
                 collector_instance_id: 3,
                 sequence: 0
@@ -1840,8 +1842,8 @@ mod tests {
             executor.observe(&sample(0, T - 1_000, 4.0));
             executor.flush();
             // The clock at T: closes no further window, only late states.
-            let closed = executor.close_idle(T);
-            late_states.extend(closed.late_states);
+            let emitted = executor.close_idle(T);
+            late_states.extend(emitted.late_states);
         }
         assert_eq!(late_states.len(), 2);
         assert_eq!(late_states[0].payload, late_states[1].payload);
@@ -1896,12 +1898,12 @@ mod tests {
         assert_eq!((open.len(), open[0].count), (1, 1));
         assert!(states(executor.emit_open()).is_empty(), "nothing new");
         executor.observe(&sample(0, T - 1_000, 2.0));
-        let closed = executor.drain();
-        assert!(closed.late_states.is_empty(), "on time, not a late state");
-        let closed = states(closed);
-        assert_eq!(closed.len(), 1);
-        assert_eq!(closed[0].count, 1);
-        assert_eq!(closed[0].state_sequence.unwrap().sequence, 1);
+        let emitted = executor.drain();
+        assert!(emitted.late_states.is_empty(), "on time, not a late state");
+        let emitted = states(emitted);
+        assert_eq!(emitted.len(), 1);
+        assert_eq!(emitted[0].count, 1);
+        assert_eq!(emitted[0].state_sequence.unwrap().sequence, 1);
     }
 
     /// Out of order within an open window is on time. A sample of a window a
@@ -1927,14 +1929,14 @@ mod tests {
         // sample of it in the same batch is late, within retention.
         executor.observe(&sample(0, T + 1, 4.0));
         executor.observe(&sample(0, T - 2_000, 5.0));
-        let closed = executor.flush();
-        assert!(closed.late_states.is_empty(), "sent at the idle close");
-        assert_eq!(ends(&states(closed)), [(T, 3)]);
+        let emitted = executor.flush();
+        assert!(emitted.late_states.is_empty(), "sent at the idle close");
+        assert_eq!(ends(&states(emitted)), [(T, 3)]);
         // The idle close sends the late state; the window ending at T + 5 s
         // stays open until the clock is past it.
-        let closed = executor.close_idle(T + 5_000);
-        assert_eq!(ends(&closed.late_states), [(T, 1)]);
-        assert!(states(closed).is_empty());
+        let emitted = executor.close_idle(T + 5_000);
+        assert_eq!(ends(&emitted.late_states), [(T, 1)]);
+        assert!(states(emitted).is_empty());
         // The newest window now ends at T + 75 s: retention keeps windows
         // ending after T + 15 s.
         executor.observe(&sample(0, T + 70_001, 6.0));
@@ -1943,13 +1945,13 @@ mod tests {
         executor.observe(&sample(0, T + 12_000, 8.0));
         assert_eq!(executor.counts()[0].beyond_retention, 2);
         executor.observe(&sample(0, T + 16_000, 9.0));
-        let closed = executor.drain();
-        assert_eq!(ends(&closed.late_states), [(T + 20_000, 1)]);
-        assert_eq!(ends(&states(closed)), [(T + 75_000, 1)]);
+        let emitted = executor.drain();
+        assert_eq!(ends(&emitted.late_states), [(T + 20_000, 1)]);
+        assert_eq!(ends(&states(emitted)), [(T + 75_000, 1)]);
         // Late after a drain too.
         executor.observe(&sample(0, T + 74_000, 10.0));
-        let closed = executor.drain();
-        assert_eq!(ends(&closed.late_states), [(T + 75_000, 1)]);
+        let emitted = executor.drain();
+        assert_eq!(ends(&emitted.late_states), [(T + 75_000, 1)]);
         assert_eq!(
             executor.counts(),
             [ViewCounts {
@@ -2711,15 +2713,15 @@ mod tests {
         for obs in &late {
             executor.observe(obs);
         }
-        let closed = executor.flush();
+        let emitted = executor.flush();
         assert!(
-            closed.late_states.is_empty(),
+            emitted.late_states.is_empty(),
             "a flush keeps late runs open"
         );
-        windows.extend(states(closed));
-        let closed = executor.drain();
-        let late_states = closed.late_states.clone();
-        windows.extend(states(closed));
+        windows.extend(states(emitted));
+        let emitted = executor.drain();
+        let late_states = emitted.late_states.clone();
+        windows.extend(states(emitted));
         assert_eq!(late_states.len(), 4 * 6, "one per view and series");
         assert!(executor
             .counts()
@@ -2768,7 +2770,7 @@ mod tests {
         let delta = states(executor.emit_open());
         // The next window's sample closes the window ending at T.
         executor.observe(&sample(0, T + 1, 3.0));
-        let closed = states(executor.flush());
+        let emitted = states(executor.flush());
         let mut late_states = Vec::new();
         for _ in 0..2 {
             executor.observe(&sample(0, T - 1_000, 5.0));
@@ -2796,7 +2798,7 @@ mod tests {
             let [(s1, c1, _)] = of_view(&delta)[..] else {
                 panic!("{kind:?} delta")
             };
-            assert!(of_view(&closed).is_empty(), "nothing new at the close");
+            assert!(of_view(&emitted).is_empty(), "nothing new at the close");
             let [(s2, c2, ref first)] = of_view(&late_states[0])[..] else {
                 panic!("{kind:?} first late state")
             };
