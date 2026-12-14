@@ -86,6 +86,7 @@ use super::answer_nodes::{
     observations, send_gauges, series_key, stage_timing, upstream_timing, RecentWindows,
 };
 use super::codec::{decode_each, OtapSketchEncoder};
+use super::processor::IDLE_CLOSE_GRACE;
 use crate::answers::{
     exact_answers, gauge, ks_distance, topk_of, CardinalityClassifier, CardinalityRules,
     DriftRules, DriftTracker, Event, ExactWindow, NoveltyTracker,
@@ -109,10 +110,6 @@ const METRICS_PORT: &str = "metrics";
 const POINT_SLOT_LABEL: &str = "point_slot";
 /// `raw_sink` output with the latency gauges.
 const LATENCY_PORT: &str = "latency";
-
-/// Wait after a window's end before the idle timer closes it, as in
-/// `asap_sketches`: data crossing the end closes it on time.
-const IDLE_CLOSE_GRACE: Duration = Duration::from_secs(5);
 
 /// `exact_branch` configuration.
 #[derive(Clone, Debug, Deserialize)]

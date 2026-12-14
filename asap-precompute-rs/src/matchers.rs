@@ -4,7 +4,6 @@
 //! Prometheus' label-set text, locked by the golden vectors in
 //! `tests/golden/series-keys.json`.
 
-use crate::config::AggId;
 use crate::observation::{KeyValue, Observation};
 
 /// Picks the comparison operator for a [`LabelMatcher`]; written `=` and
@@ -75,9 +74,8 @@ impl LabelMatcher {
     ///
     /// Empty matcher list returns `true`. For each matcher:
     ///   - For `Equal`: missing key fails the match. Mismatched value
-    ///     fails. Match-equal-empty-string against missing key
-    ///     behaves like the existing OTel processor: missing key
-    ///     returns false.
+    ///     fails. Unlike PromQL, `l=""` does not match a series without
+    ///     `l`.
     ///   - For `NotEqual`: missing key passes (no value to disagree
     ///     with); present-and-equal fails.
     pub fn matches_all(matchers: &[LabelMatcher], obs: &Observation) -> bool {
@@ -119,28 +117,23 @@ pub(crate) fn lookup_label<'a>(labels: &'a [KeyValue], key: &str) -> Option<&'a 
         .map(|kv| kv.value.as_str())
 }
 
-/// Produces a stable string identifying the `(agg_id, label_key)`
-/// series for storage and snapshot lookup.
-///
-/// Format: `<agg_id>|<resource labels>|<labels>`, each label set written as
-/// Prometheus writes one ([`attributes_key`]), e.g.
+/// The crate's one series identity text: `<resource labels>|<labels>`,
+/// each label set written as Prometheus writes one ([`attributes_key`]),
+/// e.g.
 ///
 /// ```text
-/// 42|{"service.name"="web"}|{"http.method"="GET", region="us-east"}
+/// {"service.name"="web"}|{"http.method"="GET", region="us-east"}
 /// ```
 ///
 /// Each label set is quoted and braced, so the key tells every two label
-/// sets apart, whatever their values hold. The `agg_id` is prepended as a
-/// stable per-Precompute prefix so the same global series-key namespace can
-/// hold series from multiple Precompute instances.
+/// sets apart, whatever their values hold.
 pub fn series_key(
-    agg_id: AggId,
     resource_labels: &[KeyValue],
     labels: &[KeyValue],
     aggregate_by: &[String],
 ) -> String {
     let mut buf = String::new();
-    write_series_key(&mut buf, agg_id, resource_labels, labels, aggregate_by);
+    write_series_key(&mut buf, resource_labels, labels, aggregate_by);
     buf
 }
 
@@ -148,27 +141,11 @@ pub fn series_key(
 /// can reuse one buffer.
 pub(crate) fn write_series_key(
     buf: &mut String,
-    agg_id: AggId,
     resource_labels: &[KeyValue],
     labels: &[KeyValue],
     aggregate_by: &[String],
 ) {
     buf.clear();
-    // `agg_id` in decimal, without the formatting machinery: this runs per
-    // point.
-    let mut digits = [0u8; 20];
-    let mut start = digits.len();
-    let mut rest = agg_id;
-    loop {
-        start -= 1;
-        digits[start] = b'0' + (rest % 10) as u8;
-        rest /= 10;
-        if rest == 0 {
-            break;
-        }
-    }
-    buf.push_str(std::str::from_utf8(&digits[start..]).expect("ASCII digits"));
-    buf.push('|');
     write_attributes_key(buf, resource_labels, &[]);
     buf.push('|');
     write_attributes_key(buf, labels, aggregate_by);
@@ -401,8 +378,8 @@ mod tests {
         assert_eq!(attributes_key(&sorted, &[]), r#"{a="1", b="2"}"#);
         assert_eq!(attributes_key(&unsorted, &[]), r#"{a="1", b="2"}"#);
         let mut buf = "stale".to_string();
-        write_series_key(&mut buf, 7, &sorted, &unsorted, &[]);
-        assert_eq!(buf, series_key(7, &sorted, &unsorted, &[]));
+        write_series_key(&mut buf, &sorted, &unsorted, &[]);
+        assert_eq!(buf, series_key(&sorted, &unsorted, &[]));
     }
 
     /// The label-set key is Prometheus' `Labels.String()`: the vectors were
@@ -446,13 +423,13 @@ mod tests {
             .map(|set| {
                 let labels: Vec<KeyValue> =
                     set.iter().map(|(k, v)| KeyValue::new(*k, *v)).collect();
-                series_key(0, &[], &labels, &[])
+                series_key(&[], &labels, &[])
             })
             .collect();
         assert_eq!(keys.len(), sets.len(), "{keys:#?}");
         // Nor does a value move a label across the resource boundary.
         let a = [KeyValue::new("a", "b")];
-        assert_ne!(series_key(0, &a, &[], &[]), series_key(0, &[], &a, &[]));
+        assert_ne!(series_key(&a, &[], &[]), series_key(&[], &a, &[]));
     }
 
     /// Prometheus quotes non-printable runes too (`strconv.Quote`); the key

@@ -228,11 +228,21 @@ const fn default_transmit_sketch() -> bool {
 /// How long after a tumbling window's end the idle timer waits before closing it.
 pub(crate) const IDLE_CLOSE_GRACE: Duration = Duration::from_secs(5);
 
-/// Idle tumbling windows close within `IDLE_CLOSE_GRACE` plus a second of
-/// their end; sliding windows emit once per slide.
+/// The longest period of a tumbling-window timer (`asap_sketches` and
+/// `collector_views`): a tick closes the windows of idle series.
+pub(crate) const MAX_TUMBLING_TIMER_PERIOD: Duration = Duration::from_secs(1);
+
+/// The longest time after a tumbling window's end before it is emitted:
+/// the idle-close grace plus the longest timer period. Declared as the
+/// capabilities' `window_close_delay_ms`.
+pub(crate) const WINDOW_CLOSE_DELAY: Duration =
+    IDLE_CLOSE_GRACE.saturating_add(MAX_TUMBLING_TIMER_PERIOD);
+
+/// Idle tumbling windows close within `IDLE_CLOSE_GRACE` plus a timer
+/// period of their end; sliding windows emit once per slide.
 pub(crate) fn timer_period(config: &PluginConfig) -> Duration {
     if config.window_slide.is_zero() {
-        config.window_size.min(Duration::from_secs(1))
+        config.window_size.min(MAX_TUMBLING_TIMER_PERIOD)
     } else {
         config.window_slide
     }
