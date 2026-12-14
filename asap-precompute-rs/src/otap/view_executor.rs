@@ -49,7 +49,7 @@ use futures::StreamExt;
 use super::codec::ScalarPoint;
 use super::config::SKETCH_TYPES;
 use super::views_file::{CollectorView, CollectorViews};
-use crate::envelope::{SketchEnvelope, SketchType, ViewIdentity};
+use crate::envelope::{StateEnvelope, SketchType, ViewIdentity};
 use crate::matchers::write_series_key;
 use crate::observation::{KeyValue, Observation, ObservationValueKind, SourceDescriptor};
 use crate::window::{idle_closed_through_ms, take_closed_windows, window_end_ms};
@@ -109,10 +109,10 @@ pub struct ViewCounts {
 pub struct Emitted {
     /// One per (view, series) of each closed window, and with
     /// [`ViewExecutor::emit_open`] of each open window.
-    pub states: Vec<SketchEnvelope>,
+    pub states: Vec<StateEnvelope>,
     /// One per (view, series) of each closed late run: the state of
     /// the window's late samples only, encoded as the window's own.
-    pub late_states: Vec<SketchEnvelope>,
+    pub late_states: Vec<StateEnvelope>,
     /// Each window lost to a failed run or batch, e.g. `data, window ending
     /// 1767225600000: <executor error>`.
     pub failures: Vec<String>,
@@ -1064,7 +1064,7 @@ fn encode(
     series: &[Option<Series>],
     sample_counts: Option<&[u64]>,
     state_sequence: &mut impl FnMut(&Series) -> StateSequence,
-    out: &mut Vec<SketchEnvelope>,
+    out: &mut Vec<StateEnvelope>,
 ) -> Result<(), Error> {
     let fields = &batch.schema().fields;
     let state = fields
@@ -1093,7 +1093,7 @@ fn encode(
                 .and_then(|counts| counts.get(id).copied())
                 .unwrap_or(0)
         });
-        out.push(SketchEnvelope {
+        out.push(StateEnvelope {
             schema_version: 1,
             sketch_type: view.sketch_type,
             view: Some(Arc::clone(&view.identity)),
@@ -1308,7 +1308,7 @@ mod tests {
 
     /// `samples` through a `ViewExecutor` of `file`, `batch` points per
     /// flush, then drained.
-    fn build(file: &str, samples: &[Observation], batch: usize) -> Vec<SketchEnvelope> {
+    fn build(file: &str, samples: &[Observation], batch: usize) -> Vec<StateEnvelope> {
         let views = super::super::views_file::parse(file).expect("loads");
         let mut executor = ViewExecutor::new(&views).expect("compiles");
         let mut out = Vec::new();
@@ -1323,7 +1323,7 @@ mod tests {
     }
 
     /// The states of a call that lost no window.
-    fn states(emitted: Emitted) -> Vec<SketchEnvelope> {
+    fn states(emitted: Emitted) -> Vec<StateEnvelope> {
         assert!(emitted.failures.is_empty(), "{:?}", emitted.failures);
         emitted.states
     }
@@ -1333,7 +1333,7 @@ mod tests {
     }
 
     /// Each state by (view node, series, window end).
-    fn by_key(states: &[SketchEnvelope]) -> Map<(u64, String, u64), &SketchEnvelope> {
+    fn by_key(states: &[StateEnvelope]) -> Map<(u64, String, u64), &StateEnvelope> {
         states
             .iter()
             .map(|s| {
@@ -1452,7 +1452,7 @@ mod tests {
     }
 
     /// The states of view `node` in `states`, as `executor_build` keys them.
-    fn bytes_of(states: &[SketchEnvelope], node: u64) -> Map<(String, u64), Vec<u8>> {
+    fn bytes_of(states: &[StateEnvelope], node: u64) -> Map<(String, u64), Vec<u8>> {
         by_key(states)
             .into_iter()
             .filter(|((n, _, _), _)| *n == node)
@@ -1536,7 +1536,7 @@ mod tests {
         }
         let legacy = sketches.drain();
         assert_eq!(legacy.len(), views.len());
-        let legacy: Map<(String, u64), &SketchEnvelope> = legacy
+        let legacy: Map<(String, u64), &StateEnvelope> = legacy
             .iter()
             .map(|s| {
                 (
@@ -1576,7 +1576,7 @@ mod tests {
     /// (one per series) held back and sent after every other sample, when
     /// that window has closed but is within the 60 s retention: the window
     /// states, and the late states, all of window T with a count of 1.
-    fn build_with_late(file: &str) -> (Vec<SketchEnvelope>, Vec<SketchEnvelope>) {
+    fn build_with_late(file: &str) -> (Vec<StateEnvelope>, Vec<StateEnvelope>) {
         let (late, on_time): (Vec<Observation>, Vec<Observation>) = samples()
             .into_iter()
             .partition(|obs| obs.timestamp_ms == T - 5_000 + 10);
@@ -1712,7 +1712,7 @@ mod tests {
     /// its open windows after every third flush: every state, open-window
     /// emissions, closes and late states alike, by (view, series, window),
     /// in emission order.
-    fn build_open_with_late(file: &str) -> Map<(u64, String, u64), Vec<SketchEnvelope>> {
+    fn build_open_with_late(file: &str) -> Map<(u64, String, u64), Vec<StateEnvelope>> {
         let (late, on_time): (Vec<Observation>, Vec<Observation>) = samples()
             .into_iter()
             .partition(|obs| obs.timestamp_ms == T - 5_000 + 10);
@@ -1735,7 +1735,7 @@ mod tests {
         let emitted = executor.drain();
         all.extend(emitted.late_states.clone());
         all.extend(states(emitted));
-        let mut by_state_sequence: Map<(u64, String, u64), Vec<SketchEnvelope>> = Map::new();
+        let mut by_state_sequence: Map<(u64, String, u64), Vec<StateEnvelope>> = Map::new();
         for state in all {
             let key = (
                 state.view.as_ref().unwrap().node_id,
@@ -1915,7 +1915,7 @@ mod tests {
     fn late_samples_beyond_retention_are_dropped_and_counted() {
         let views = super::super::views_file::parse(Q01).unwrap();
         let mut executor = ViewExecutor::new(&views).unwrap();
-        let ends = |states: &[SketchEnvelope]| {
+        let ends = |states: &[StateEnvelope]| {
             states
                 .iter()
                 .map(|s| (s.window_end_ms, s.count))
@@ -2000,7 +2000,7 @@ mod tests {
     }
 
     /// The `label_0` values of `states`' series.
-    fn label_0s(states: &[SketchEnvelope]) -> Vec<String> {
+    fn label_0s(states: &[StateEnvelope]) -> Vec<String> {
         let selected: std::collections::BTreeSet<String> = states
             .iter()
             .map(|s| {
@@ -2774,10 +2774,10 @@ mod tests {
             executor.observe(&sample(0, T - 1_000, 5.0));
             late_states.push(executor.close_idle(T + 1));
         }
-        let late_states: Vec<Vec<SketchEnvelope>> =
+        let late_states: Vec<Vec<StateEnvelope>> =
             late_states.into_iter().map(|c| c.late_states).collect();
         for (kind, node) in exact_nodes() {
-            let of_view = |states: &[SketchEnvelope]| -> Vec<(u64, u64, Vec<u8>)> {
+            let of_view = |states: &[StateEnvelope]| -> Vec<(u64, u64, Vec<u8>)> {
                 states
                     .iter()
                     .filter(|s| s.view.as_ref().unwrap().node_id == node && s.window_end_ms == T)

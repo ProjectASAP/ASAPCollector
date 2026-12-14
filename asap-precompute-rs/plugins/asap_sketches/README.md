@@ -6,7 +6,7 @@ streaming model.
 
 This directory holds the user-facing configuration reference: sample
 TOML and this README. The actual code — the `local::Processor<OtapPdata>`
-adapter, the direct `SketchEnvelope <-> OtapPdata` codec, and the
+adapter, the direct `StateEnvelope <-> OtapPdata` codec, and the
 `linkme` registration — lives in
 [`asap-precompute-rs/src/otap/{processor,codec}.rs`](../../src/otap/),
 behind the `otap-engine` Cargo feature. There is no separate overlay
@@ -74,7 +74,7 @@ calls — no separate Tokio-task lifecycle needed:
 
 1. **`Message::PData`** — `codec::decode_pdata_to_observations()`
    turns the real `OtapPdata` directly into `Vec<Observation>`
-   (content-routed: a data point carrying `sketch.envelope` merges as a
+   (content-routed: a data point carrying `asap.state` merges as a
    pre-aggregated sketch via `Precompute::observe_envelope`; everything
    else is a plain scalar sample). Each point goes to the window
    holding its timestamp; a point past a window's end closes it, and a
@@ -83,7 +83,7 @@ calls — no separate Tokio-task lifecycle needed:
    the windows its points closed.
 2. **`NodeControlMsg::TimerTick`** (idle close, 5 s after a window's
    end) / **`Shutdown`** (final drain) — `Precompute::tick`/`drain` produce
-   `SketchEnvelope`s, and `codec::encode_envelopes_to_pdata()` builds
+   `StateEnvelope`s, and `codec::encode_envelopes_to_pdata()` builds
    the real `OtapPdata` directly from them (no intermediate
    `RecordBatch` or two-batch family) before sending via
    `effect_handler.send_message_with_source_node`.

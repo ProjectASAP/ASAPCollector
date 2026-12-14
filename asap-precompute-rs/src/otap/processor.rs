@@ -94,7 +94,7 @@ use otel_arrow_dfe_otap::pdata::OtapPdata;
 use otel_arrow_dfe_otap::OTAP_PROCESSOR_FACTORIES;
 
 use crate::config::PrecomputeConfigSet;
-use crate::envelope::SketchEnvelope;
+use crate::envelope::StateEnvelope;
 use crate::matchers::per_attribute;
 use crate::observation::Observation;
 use crate::otap::config::resolve as resolve_plugin_config;
@@ -414,7 +414,7 @@ impl AsapSketchesProcessor {
     /// private intermediate transport.
     async fn emit_envelopes(
         &mut self,
-        envs: &[SketchEnvelope],
+        envs: &[StateEnvelope],
         effect_handler: &mut local::EffectHandler<OtapPdata>,
     ) -> Result<(), Error> {
         use otel_arrow_dfe_engine::MessageSourceLocalEffectHandlerExtension as _;
@@ -468,7 +468,7 @@ impl local::Processor<OtapPdata> for AsapSketchesProcessor {
                 let mut failure = None;
                 // Note: `observe` handles both "genuine OTLP metric" and
                 // "sketch shipped as binary inside an OTAP metric" (an
-                // upstream asap_sketches node's `sketch.envelope` output):
+                // upstream asap_sketches node's `asap.state` output):
                 // the decoder tags the latter `ObservationValueKind::Envelope`
                 // and `Precompute::observe` merges those as pre-aggregated
                 // sketches instead of expanding them to scalar samples. See

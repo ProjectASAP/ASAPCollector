@@ -307,12 +307,12 @@ fn attributes(kvs: &[KeyValue]) -> Vec<(String, String)> {
 fn envelope(point_attributes: &[KeyValue]) -> Vec<u8> {
     let framed = point_attributes
         .iter()
-        .find(|kv| kv.key == "sketch.envelope")
+        .find(|kv| kv.key == "asap.state")
         .and_then(|kv| match kv.value.as_ref()?.value.as_ref()? {
             AnyValueKind::BytesValue(bytes) => Some(bytes.clone()),
             _ => None,
         })
-        .expect("a sketch.envelope");
+        .expect("a asap.state");
     let (sequence, asapv1) = StateSequence::unframe(&framed).expect("a sequence frame");
     assert_eq!(sequence, 0, "an on-time state is its window's full");
     asapv1.to_vec()
@@ -502,7 +502,7 @@ fn emitted_states(in_place: bool) -> Vec<MetricsData> {
 /// the points are read in place (as the processor reads them) or as
 /// observations: with open-window emission off, every state is its window's
 /// full (sequence 0), and removing `asap.collector_instance_id` from each metric's
-/// metadata and the full's sequence frame from each point's `sketch.envelope`
+/// metadata and the full's sequence frame from each point's `asap.state`
 /// leaves exactly the message the golden file holds (the file predates
 /// state sequences and is unchanged). Set `ASAP_UPDATE_GOLDEN=1` to rewrite the file from the
 /// stripped messages.
@@ -552,7 +552,7 @@ fn emitted_states_match_the_golden_bytes() {
 /// Removes the state sequence of `data`'s collector view states, checking that each
 /// is a full of collector instance `instance_id`: the metric's `asap.collector_instance_id` metadata
 /// and the full's sequence frame (`A1 00 00`) in front of the point's
-/// `sketch.envelope` bytes.
+/// `asap.state` bytes.
 fn strip_full_sequence_frame(data: &mut MetricsData, instance_id: u64) {
     let text = |kv: &KeyValue| match kv.value.as_ref().and_then(|v| v.value.as_ref()) {
         Some(AnyValueKind::StringValue(s)) => Some(s.clone()),
@@ -580,11 +580,11 @@ fn strip_full_sequence_frame(data: &mut MetricsData, instance_id: u64) {
             let envelope = point
                 .attributes
                 .iter_mut()
-                .find(|kv| kv.key == "sketch.envelope")
+                .find(|kv| kv.key == "asap.state")
                 .and_then(|kv| kv.value.as_mut())
                 .and_then(|v| v.value.as_mut());
             let Some(AnyValueKind::BytesValue(bytes)) = envelope else {
-                panic!("a state has sketch.envelope bytes");
+                panic!("a state has asap.state bytes");
             };
             assert_eq!(bytes[..3], [0xA1, 0x00, 0x00], "a full's sequence frame");
             bytes.drain(..3);

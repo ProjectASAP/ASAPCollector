@@ -4,14 +4,14 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use crate::config::{OnOverflow, PrecomputeConfig};
-use crate::envelope::SketchEnvelope;
+use crate::envelope::StateEnvelope;
 use crate::observation::{KeyValue, Observation, SourceDescriptor};
 use crate::precompute::{BoxedObserver, PrecomputeError, Sketch, SketchFactory, StatsSnapshot};
 
 /// Per-series state held inside a window.
 ///
 /// Owns one [`Sketch`] instance and the
-/// labels needed to reconstruct the [`SketchEnvelope`] at flush
+/// labels needed to reconstruct the [`StateEnvelope`] at flush
 /// time.
 pub struct SeriesEntry {
     /// Running sketch for this series. Owned here; serialized when its
@@ -36,7 +36,7 @@ pub struct SeriesEntry {
     /// envelope-valued observations contribute the upstream
     /// envelope's `count` when present (so chained pre-aggregation
     /// preserves the running sample count). Copied into
-    /// [`SketchEnvelope::count`] at flush time so the OTel adapter
+    /// [`StateEnvelope::count`] at flush time so the OTel adapter
     /// can set `dp.SetCount()`.
     pub count: u64,
 }
@@ -293,7 +293,7 @@ impl WindowState {
     /// order until the idle timer closes it.
     pub fn observe_envelope(
         &mut self,
-        env: &SketchEnvelope,
+        env: &StateEnvelope,
         cfg: &PrecomputeConfig,
         sketch_factory: &SketchFactory,
         stats: &mut StatsSnapshot,

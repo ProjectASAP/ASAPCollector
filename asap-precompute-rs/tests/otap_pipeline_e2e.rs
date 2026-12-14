@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use asap_precompute_rs::envelope::{SketchEnvelope, SketchType};
+use asap_precompute_rs::envelope::{StateEnvelope, SketchType};
 use asap_precompute_rs::observation::KeyValue;
 use asap_precompute_rs::otap::codec::{decode_pdata_to_observations, encode_envelopes_to_pdata};
 use async_trait::async_trait;
@@ -49,7 +49,7 @@ fn captured() -> &'static Mutex<Vec<OtapPdata>> {
 
 fn scalar_input(start: i32, end: i32) -> OtapPdata {
     let observations = (start..=end)
-        .map(|value| SketchEnvelope {
+        .map(|value| StateEnvelope {
             schema_version: 1,
             sketch_type: SketchType::Unspecified,
             view: None,

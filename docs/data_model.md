@@ -351,7 +351,7 @@ OTAP structure, not the `sketch.*` carrier above:
 |---|---|---|
 | Schema (Metric) | name, type, unit, description | name `<metric>.asap_view.<node_id>`, type Summary, the source metric's unit and description, `Metric.metadata`: `asap.plan_id` (string), `asap.node_id` (int), `asap.view_state_key` (the planner's `ViewStateKey`, JSON), `asap.collector_instance_id` (the collector instance, a random u64 as decimal text) |
 | Dictionary | Resource, Scope and point attributes | the same, as received (no `sketch.*` Resource attributes, no `sketch.series_id`) |
-| Record | `time_unix_nano` + value | Summary point: window `(start_time_unix_nano, time_unix_nano]`, `count`, point attribute `sketch.envelope`: the state's ASAPv1 bytes behind its sequence frame (below) |
+| Record | `time_unix_nano` + value | Summary point: window `(start_time_unix_nano, time_unix_nano]`, `count`, point attribute `asap.state`: the state's ASAPv1 bytes behind its sequence frame (below) |
 
 The state sequence of one (view, series, window) is the records one collector instance (its collector
 instance id) sends for one (view, series, window): a full with sequence 0, then
@@ -363,7 +363,7 @@ merges a delta only onto its exact base and drops duplicates by
 defines the receiver rules.
 
 The sequence and kind travel in a binary sequence frame in front of the
-state's ASAPv1 bytes in `sketch.envelope` (`asap_collector_contract::StateSequence::frame`):
+state's ASAPv1 bytes in `asap.state` (`asap_collector_contract::StateSequence::frame`):
 
 ```text
 [ 0xA1 | flags:u8 (bit 0: delta) | sequence:uleb128
@@ -468,7 +468,7 @@ it. The real OTAP metrics mapping implemented by `otap/codec.rs` is:
 | `DICTIONARY` / `LABELS` | Metric name plus attributes of the series' instrumentation Scope `asap.series` (a collector view: the received Resource, Scope and point attributes) |
 | `RECORD` | SummaryDataPoint + SummaryDpAttrs for sketch envelopes; NumberDataPoint for scalar estimates |
 
-For a sketch `RECORD`, `SummaryDpAttrs["sketch.envelope"]` contains the
+For a sketch `RECORD`, `SummaryDpAttrs["asap.state"]` contains the
 canonical sketchlib ASAPv1 bytes. The `b"ASAPv1"` magic number, envelope
 version, kind ID, and length-prefixed metadata and payload make the binary
 self-describing; the surrounding `sketch.*` Resource/Scope attributes provide

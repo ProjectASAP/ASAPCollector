@@ -37,7 +37,7 @@ pub fn decode_snapshot(
         SketchType::CountMinSketchWithHeap => Box::new(CMSHeapWrapper::from_snapshot(bytes)?),
         SketchType::Unspecified => {
             return Err(PrecomputeError::Other(
-                "sketch.envelope requires a sketch.type".into(),
+                "asap.state requires a sketch.type".into(),
             ))
         }
         SketchType::Exact => {

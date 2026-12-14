@@ -1,7 +1,7 @@
 //! `urn:asap:processor:collector_views`: builds the states of an installed
 //! plan's collector views on ASAPPlanner's executor
 //! ([`super::view_executor`]) and sends them as OTLP metrics, each a Summary
-//! point with the framed state in `sketch.envelope`, the series' Resource,
+//! point with the framed state in `asap.state`, the series' Resource,
 //! Scope and attributes, and the view identity as metric metadata
 //! ([`super::codec`]).
 //!
@@ -20,7 +20,7 @@
 //! Every state carries its place in its state sequence ([`asap_collector_contract::StateSequence`]):
 //! the processor's collector instance id, drawn at start, as the metric's
 //! `asap.collector_instance_id` metadata, and the record's sequence number in the
-//! sequence frame in front of its `sketch.envelope` bytes. A restarted collector has
+//! sequence frame in front of its `asap.state` bytes. A restarted collector has
 //! a new instance id, so its state sequences start again with a full.
 //!
 //! Per-view counters: [`ViewMetrics`].
