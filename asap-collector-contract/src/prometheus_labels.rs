@@ -1,5 +1,5 @@
-//! A series' Prometheus labels from its OTLP attributes: the same text as
-//! ASAPQuery-backend's OTLP ingest. A collector view's label predicates and
+//! A series' Prometheus labels from its OTLP attributes: the same text as the
+//! receiver's OTLP ingest of raw samples. A collector view's label predicates and
 //! series identity use these labels, so the collector selects and keys the
 //! same series as the backend does from the raw samples. Name escaping,
 //! `job` and `instance` follow the defaults of Prometheus' OTLP receiver;
