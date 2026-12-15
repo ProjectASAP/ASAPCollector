@@ -474,7 +474,7 @@ impl PrecomputeImpl {
                         count: entry.count,
                         aggregation_temporality: cfg.temporality,
                         value: p.value,
-                        lineage: None,
+                        state_sequence: None,
                     }
                 })
                 .collect();
@@ -500,7 +500,7 @@ impl PrecomputeImpl {
             count: entry.count,
             aggregation_temporality: cfg.temporality,
             value: 0.0,
-            lineage: None,
+            state_sequence: None,
         }])
     }
 }

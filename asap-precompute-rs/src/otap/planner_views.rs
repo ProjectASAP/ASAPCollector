@@ -44,42 +44,19 @@ use asap_types::summary_type::{
 };
 use serde::Deserialize;
 
-use super::capabilities::{
-    collector_capabilities, variant_name, CollectorCapabilities, OperatorCapability,
-};
-use super::config::{SketchInput, SketchTypeSpec, SKETCH_TYPES};
-use super::schema::VIEW_NAME_INFIX;
+use super::capabilities::{collector_capabilities, variant_name};
+use super::config::{SketchTypeSpec, SKETCH_TYPES};
 use crate::envelope::ViewIdentity;
+use asap_collector_contract::capabilities::SummaryInputKind;
+use asap_collector_contract::capabilities::{CollectorCapabilities, OperatorCapability};
+use asap_collector_contract::metadata::view_metric_name;
+use asap_collector_contract::CollectorViewsFile;
 
 /// The `INSTALLABLE_PLAN_WIRE_VERSION` of the ASAPPlanner revision whose
 /// `asap-types` this crate pins (`Cargo.toml`); bump the two together. The
 /// constant lives in the `asap-planner` crate, which the collector does not
 /// build.
 pub const PLANNER_WIRE_VERSION: u32 = 16;
-
-/// `collector-views.json`: the collector sub-DAG of an installed plan, as the
-/// control plane writes it.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CollectorViewsFile {
-    /// The planner wire version the file was written with; must be
-    /// [`PLANNER_WIRE_VERSION`].
-    pub planner_wire_version: u32,
-    /// `PhysicalASAPDAG::plan_id()` of the installed plan (not of `dag`).
-    pub plan_id: String,
-    /// Per metric a `Scan` of the plan reads: whether the backend still
-    /// reads its raw samples. `raw_forward` drops the metrics marked `false`.
-    pub backend_reads_raw: BTreeMap<String, bool>,
-    /// The collector's declared `window_close_delay_ms`, copied by the
-    /// control plane for ASAPQuery-backend's idle close; the collector
-    /// ignores it.
-    #[serde(default)]
-    pub window_close_delay_ms: Option<u64>,
-    /// The collector views: the nodes whose states leave the collector.
-    pub outputs: Vec<PhysicalASAPNodeId>,
-    /// The collector sub-DAG; `roots = outputs`.
-    pub dag: PhysicalASAPDAG,
-}
 
 /// One checked collector view, in the planner's terms: what a window state
 /// of the collector must build, one state per series.
@@ -357,7 +334,7 @@ fn leaf_view(
     };
     Ok(CollectorView {
         identity: Arc::new(identity),
-        output_metric_name: format!("{metric}{VIEW_NAME_INFIX}{id}"),
+        output_metric_name: view_metric_name(&metric, id as u64),
         source_metric: metric,
         scan_node,
         summary,
@@ -414,7 +391,7 @@ fn sketch(
             )
         })?;
     match entry.input {
-        SketchInput::Value => {
+        SummaryInputKind::Value => {
             let sample_value = SummaryUpdate {
                 item: None,
                 weight: SummaryInputExpr::Column(ColumnRef::SampleValue),
@@ -430,7 +407,7 @@ fn sketch(
         // A per-series chain keyed by one of the series' own labels: the
         // collector builds no such view in v1 (it encodes DDSketch and KLL
         // states only).
-        SketchInput::Label => {
+        SummaryInputKind::Label => {
             return Err(not_executable(
                 id,
                 "input",
@@ -460,33 +437,32 @@ fn sketch(
         .unwrap_or_default();
     for (name, value) in &fields {
         let field = format!("parameters.{name}");
-        let parameter = entry
+        let range = entry
             .parameters
-            .iter()
-            .find(|p| p.name == name)
+            .get(name)
             .ok_or_else(|| not_executable(id, &field, "not a size the collector sets"))?;
         let value = value
             .as_f64()
             .ok_or_else(|| not_executable(id, &field, format!("{value} is not a number")))?;
-        if !parameter.range.contains(value) {
+        if !range.contains(value) {
             return Err(not_executable(
                 id,
                 &field,
                 format!(
                     "{value} is outside the collector's range {}",
-                    serde_json::to_string(&parameter.range)?
+                    serde_json::to_string(range)?
                 ),
             ));
         }
     }
     if let Some(missing) = entry
         .parameters
-        .iter()
-        .find(|p| !fields.contains_key(p.name))
+        .keys()
+        .find(|name| !fields.contains_key(*name))
     {
         return Err(not_executable(
             id,
-            format!("parameters.{}", missing.name),
+            format!("parameters.{missing}"),
             "missing",
         ));
     }

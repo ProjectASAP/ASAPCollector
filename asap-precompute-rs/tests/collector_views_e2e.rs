@@ -7,7 +7,7 @@
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use asap_precompute_rs::envelope::Lineage;
+use asap_collector_contract::StateSequence;
 use asap_precompute_rs::otap::codec::{decode_each, decode_each_scalar, encode_envelopes_to_pdata};
 use asap_precompute_rs::otap::planner_views;
 use asap_precompute_rs::otap::view_executor::ViewExecutor;
@@ -313,7 +313,7 @@ fn envelope(point_attributes: &[KeyValue]) -> Vec<u8> {
             _ => None,
         })
         .expect("a sketch.envelope");
-    let (sequence, asapv1) = Lineage::unframe(&framed).expect("a lineage frame");
+    let (sequence, asapv1) = StateSequence::unframe(&framed).expect("a sequence frame");
     assert_eq!(sequence, 0, "an on-time state is its window's full");
     asapv1.to_vec()
 }
@@ -466,8 +466,8 @@ fn stream(batches: u64) -> Vec<MetricsData> {
 }
 
 /// The states the executor emits for [`stream`] (12 s, three windows), as
-/// the OTLP messages the exporter sends, less their lineage (see
-/// [`strip_full_lineage`]): decoding and series interning may change, the
+/// the OTLP messages the exporter sends, less their state sequence (see
+/// [`strip_full_sequence_frame`]): decoding and series interning may change, the
 /// states and their encoding may not.
 fn emitted_states(in_place: bool) -> Vec<MetricsData> {
     let views = planner_views::load(std::path::Path::new(FIXTURE)).unwrap();
@@ -483,7 +483,7 @@ fn emitted_states(in_place: bool) -> Vec<MetricsData> {
             return;
         }
         let mut data = otlp(encode_envelopes_to_pdata(&closed.states).unwrap());
-        strip_full_lineage(&mut data, 42);
+        strip_full_sequence_frame(&mut data, 42);
         emitted.push(data);
     };
     for data in stream(12) {
@@ -498,13 +498,13 @@ fn emitted_states(in_place: bool) -> Vec<MetricsData> {
     emitted
 }
 
-/// [`emitted_states`] are the golden bytes apart from their lineage, whether
+/// [`emitted_states`] are the golden bytes apart from their state sequence, whether
 /// the points are read in place (as the processor reads them) or as
 /// observations: with open-window emission off, every state is its window's
 /// full (sequence 0), and removing `asap.producer_epoch` from each metric's
-/// metadata and the full's lineage frame from each point's `sketch.envelope`
+/// metadata and the full's sequence frame from each point's `sketch.envelope`
 /// leaves exactly the message the golden file holds (the file predates
-/// lineages and is unchanged). Set `ASAP_UPDATE_GOLDEN=1` to rewrite the file from the
+/// state sequences and is unchanged). Set `ASAP_UPDATE_GOLDEN=1` to rewrite the file from the
 /// stripped messages.
 #[test]
 fn emitted_states_match_the_golden_bytes() {
@@ -545,15 +545,15 @@ fn emitted_states_match_the_golden_bytes() {
     }
     assert!(
         emitted == expected,
-        "the emitted states, less their lineage, differ from {path}"
+        "the emitted states, less their state sequence, differ from {path}"
     );
 }
 
-/// Removes the lineage of `data`'s collector view states, checking that each
+/// Removes the state sequence of `data`'s collector view states, checking that each
 /// is a full of epoch `epoch`: the metric's `asap.producer_epoch` metadata
-/// and the full's lineage frame (`A1 00 00`) in front of the point's
+/// and the full's sequence frame (`A1 00 00`) in front of the point's
 /// `sketch.envelope` bytes.
-fn strip_full_lineage(data: &mut MetricsData, epoch: u64) {
+fn strip_full_sequence_frame(data: &mut MetricsData, epoch: u64) {
     let text = |kv: &KeyValue| match kv.value.as_ref().and_then(|v| v.value.as_ref()) {
         Some(AnyValueKind::StringValue(s)) => Some(s.clone()),
         _ => None,
@@ -586,7 +586,7 @@ fn strip_full_lineage(data: &mut MetricsData, epoch: u64) {
             let Some(AnyValueKind::BytesValue(bytes)) = envelope else {
                 panic!("a state has sketch.envelope bytes");
             };
-            assert_eq!(bytes[..3], [0xA1, 0x00, 0x00], "a full's lineage frame");
+            assert_eq!(bytes[..3], [0xA1, 0x00, 0x00], "a full's sequence frame");
             bytes.drain(..3);
         }
     }

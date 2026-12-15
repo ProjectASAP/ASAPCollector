@@ -71,15 +71,18 @@ use otel_arrow_dfe_pdata_views::views::metrics::{
 use otel_arrow_dfe_pdata_views::views::resource::ResourceView;
 
 use crate::config::{sketch_size_string, SketchParams};
-use crate::envelope::{Lineage, SketchEnvelope, SketchType, ViewIdentity};
+use crate::envelope::{SketchEnvelope, SketchType, ViewIdentity};
 use crate::observation::{KeyValue, Observation, ObservationValue, SourceDescriptor};
 
-use super::schema::META_PRODUCER_EPOCH;
 use super::schema::{
     ATTR_ENVELOPE, ATTR_SCHEMA_VERSION, ATTR_SERIES_ID, ATTR_SKETCH_SIZE, ATTR_SKETCH_TYPE,
-    ATTR_WINDOW_END_MS, ATTR_WINDOW_START_MS, META_NODE_ID, META_PLAN_ID, META_VIEW_STATE_KEY,
-    SERIES_SCOPE_NAME,
+    ATTR_WINDOW_END_MS, ATTR_WINDOW_START_MS, SERIES_SCOPE_NAME,
 };
+use asap_collector_contract::metadata::{
+    NODE_ID as META_NODE_ID, PLAN_ID as META_PLAN_ID, PRODUCER_EPOCH as META_PRODUCER_EPOCH,
+    VIEW_STATE_KEY as META_VIEW_STATE_KEY,
+};
+use asap_collector_contract::StateSequence;
 
 /// Failure modes for [`encode_envelopes_to_pdata`] / [`decode_pdata_to_observations`].
 #[derive(Debug, Error)]
@@ -242,7 +245,8 @@ fn same_view_scope(left: &SketchEnvelope, right: &SketchEnvelope) -> bool {
 
 fn same_view_metric(left: &SketchEnvelope, right: &SketchEnvelope) -> bool {
     left.view == right.view
-        && left.lineage.map(|l| l.producer_epoch) == right.lineage.map(|l| l.producer_epoch)
+        && left.state_sequence.map(|l| l.producer_epoch)
+            == right.state_sequence.map(|l| l.producer_epoch)
         && left.metric_name == right.metric_name
         && left.source.unit == right.source.unit
         && left.source.description == right.source.description
@@ -265,8 +269,8 @@ struct AsapMetricsView<'a> {
     /// Each producer epoch's `asap.producer_epoch` text.
     epochs: HashMap<u64, String>,
     /// Per row, a collector view state's `sketch.envelope` bytes: its
-    /// ASAPv1 bytes behind its lineage frame ([`Lineage::frame`]); empty for
-    /// a row with no lineage.
+    /// ASAPv1 bytes behind its sequence frame ([`StateSequence::frame`]); empty for
+    /// a row with no state sequence.
     framed: Vec<Vec<u8>>,
 }
 
@@ -333,13 +337,20 @@ impl<'a> AsapMetricsView<'a> {
         }
         let epochs = envelopes
             .iter()
-            .filter_map(|env| env.lineage)
-            .map(|lineage| (lineage.producer_epoch, lineage.producer_epoch.to_string()))
+            .filter_map(|env| env.state_sequence)
+            .map(|state_sequence| {
+                (
+                    state_sequence.producer_epoch,
+                    state_sequence.producer_epoch.to_string(),
+                )
+            })
             .collect();
         let framed = envelopes
             .iter()
-            .map(|env| match env.lineage {
-                Some(lineage) if !env.payload.is_empty() => lineage.frame(&env.payload),
+            .map(|env| match env.state_sequence {
+                Some(state_sequence) if !env.payload.is_empty() => {
+                    state_sequence.frame(&env.payload)
+                }
                 _ => Vec::new(),
             })
             .collect();
@@ -358,10 +369,10 @@ impl<'a> AsapMetricsView<'a> {
         let env = &self.envelopes[row];
         if env.view.is_some() {
             // The received point attributes, then the state, behind its
-            // lineage frame when it has a lineage.
+            // sequence frame when it has a state sequence.
             let mut attrs = string_attributes(&env.labels);
             if !env.payload.is_empty() {
-                let bytes = match env.lineage {
+                let bytes = match env.state_sequence {
                     Some(_) => &self.framed[row],
                     None => &env.payload,
                 };
@@ -539,15 +550,15 @@ impl<'v, 'a> MetricView for AsapMetricView<'v, 'a> {
 
     /// A collector view's identity (`asap.plan_id`, `asap.node_id`,
     /// `asap.view_state_key`) and producer epoch (`asap.producer_epoch`, when
-    /// its states have a lineage); none for a hand-configured sketch.
+    /// its states have a state sequence); none for a hand-configured sketch.
     fn metadata(&self) -> Self::AttributeIter<'_> {
         let row = &self.view.envelopes[self.rows[0]];
         let Some(view) = &row.view else {
             return Vec::new().into_iter();
         };
-        let epoch = row.lineage.map(|lineage| AsapAttribute {
+        let epoch = row.state_sequence.map(|state_sequence| AsapAttribute {
             key: META_PRODUCER_EPOCH,
-            value: AsapAnyValue::Str(&self.view.epochs[&lineage.producer_epoch]),
+            value: AsapAnyValue::Str(&self.view.epochs[&state_sequence.producer_epoch]),
         });
         vec![
             AsapAttribute {
@@ -1927,26 +1938,26 @@ fn producer_epoch<M: MetricView>(metric: &M, name: &str) -> Result<Option<u64>, 
     Ok(None)
 }
 
-/// A state's lineage and ASAPv1 bytes from its metric's epoch and its
-/// `sketch.envelope` bytes: with an epoch, the bytes are a lineage frame
-/// ([`Lineage::unframe`]); without one, bare ASAPv1 bytes with no lineage.
+/// A state's place in its state sequence and its ASAPv1 bytes from its metric's epoch and its
+/// `sketch.envelope` bytes: with an epoch, the bytes are a sequence frame
+/// ([`StateSequence::unframe`]); without one, bare ASAPv1 bytes with no state sequence.
 /// An error when the frame is bad, or when there is an epoch and no frame
 /// or a frame and no epoch.
-fn decode_lineage(
+fn decode_state_sequence(
     epoch: Option<u64>,
     envelope: Vec<u8>,
-) -> Result<(Option<Lineage>, Vec<u8>), CodecError> {
+) -> Result<(Option<StateSequence>, Vec<u8>), CodecError> {
     let framed = envelope.first().is_some_and(|&b| b >> 4 == 0xA);
     match epoch {
         None if framed => Err(CodecError::Decode(format!(
-            "a state in a lineage frame under a metric without {META_PRODUCER_EPOCH}"
+            "a state in a sequence frame under a metric without {META_PRODUCER_EPOCH}"
         ))),
         None => Ok((None, envelope)),
         Some(producer_epoch) => {
-            let (sequence, asapv1) = Lineage::unframe(&envelope)
+            let (sequence, asapv1) = StateSequence::unframe(&envelope)
                 .map_err(|e| CodecError::Decode(format!("sketch.envelope: {e}")))?;
             Ok((
-                Some(Lineage {
+                Some(StateSequence {
                     producer_epoch,
                     sequence,
                 }),
@@ -1997,7 +2008,8 @@ impl<S: PointSink> DecodeAccumulator<S> {
             .ok_or_else(|| {
                 CodecError::Decode("summary sketch is missing sketch.envelope".into())
             })?;
-        let (lineage, payload) = decode_lineage(metric.producer_epoch, envelope_bytes)?;
+        let (state_sequence, payload) =
+            decode_state_sequence(metric.producer_epoch, envelope_bytes)?;
         let sketch_type = metric.sketch_type(inherited_schema)?;
         validate_self_describing_payload(sketch_type, &payload).map_err(CodecError::Decode)?;
         let timestamp_ms = dp.time_unix_nano() / 1_000_000;
@@ -2016,7 +2028,7 @@ impl<S: PointSink> DecodeAccumulator<S> {
             count: dp.count(),
             aggregation_temporality: 0,
             value: dp.sum(),
-            lineage,
+            state_sequence,
         };
         let mut observation = Observation::new(
             timestamp_ms,
@@ -2124,7 +2136,7 @@ impl<S: PointSink> DecodeAccumulator<S> {
             count: 0,
             aggregation_temporality: 0,
             value,
-            lineage: None,
+            state_sequence: None,
         });
         obs.timestamp_ms = timestamp_ms;
         if obs.metric != metric.name {
@@ -2166,7 +2178,7 @@ mod tests {
             count: 0,
             aggregation_temporality: 0,
             value,
-            lineage: None,
+            state_sequence: None,
         }
     }
 
@@ -2508,7 +2520,7 @@ mod tests {
             count: 50,
             aggregation_temporality: 1,
             value: 0.0,
-            lineage: Some(Lineage {
+            state_sequence: Some(StateSequence {
                 producer_epoch: Q01_EPOCH,
                 sequence: 0,
             }),
@@ -2691,7 +2703,7 @@ mod tests {
                 ),
             ])
         );
-        // The state's ASAPv1 bytes behind a full's lineage frame.
+        // The state's ASAPv1 bytes behind a full's sequence frame.
         let envelope = match point.attributes[3]
             .value
             .as_ref()
@@ -2714,22 +2726,25 @@ mod tests {
         let env = decoded.observations[0].value.envelope.as_ref().unwrap();
         assert_eq!(env.view, state.view);
         assert_eq!(env.payload, state.payload);
-        assert_eq!(env.lineage, state.lineage);
-        assert_eq!(env.labels, state.labels, "the lineage is not a label");
+        assert_eq!(env.state_sequence, state.state_sequence);
+        assert_eq!(
+            env.labels, state.labels,
+            "the state sequence is not a label"
+        );
     }
 
     /// A delta's frame carries its sequence and base, and decodes back to its
-    /// lineage; states of two epochs are two Metric entries (one epoch each).
+    /// state sequence; states of two epochs are two Metric entries (one epoch each).
     #[test]
     fn a_delta_round_trips_and_epochs_are_separate_metrics() {
         let full = q01_state(1_767_225_600_000);
         let mut delta = full.clone();
-        delta.lineage = Some(Lineage {
+        delta.state_sequence = Some(StateSequence {
             producer_epoch: Q01_EPOCH,
             sequence: 3,
         });
         let mut other_epoch = full.clone();
-        other_epoch.lineage = Some(Lineage {
+        other_epoch.state_sequence = Some(StateSequence {
             producer_epoch: 1,
             sequence: 0,
         });
@@ -2739,20 +2754,27 @@ mod tests {
         let metrics = &data.resource_metrics[0].scope_metrics[0].metrics;
         assert_eq!(metrics.len(), 2, "one metric per epoch");
         let decoded = decode_pdata_to_observations(pdata).expect("decode");
-        let lineages: Vec<_> = decoded
+        let state_sequences: Vec<_> = decoded
             .observations
             .iter()
-            .map(|o| o.value.envelope.as_ref().unwrap().lineage)
+            .map(|o| o.value.envelope.as_ref().unwrap().state_sequence)
             .collect();
-        assert_eq!(lineages, [full.lineage, delta.lineage, other_epoch.lineage]);
+        assert_eq!(
+            state_sequences,
+            [
+                full.state_sequence,
+                delta.state_sequence,
+                other_epoch.state_sequence
+            ]
+        );
     }
 
-    /// A state whose lineage frame is bad (a kind that does not match its
+    /// A state whose sequence frame is bad (a kind that does not match its
     /// sequence and base), a bare ASAPv1 state under a metric with a producer
     /// epoch (a collector from before the frame), and a framed state under a
     /// metric without one are refused.
     #[test]
-    fn a_bad_or_missing_lineage_frame_is_refused_on_decode() {
+    fn a_bad_or_missing_sequence_frame_is_refused_on_decode() {
         use otel_arrow_dfe_pdata::proto::opentelemetry::common::v1::any_value::Value;
         use otel_arrow_dfe_pdata::proto::opentelemetry::metrics::v1::metric::Data;
         use otel_arrow_dfe_pdata::proto::opentelemetry::metrics::v1::Metric;
@@ -2787,7 +2809,7 @@ mod tests {
         let error = refused(&|metric| set_envelope(metric, full_with_base.clone()));
         assert!(error.contains("base"), "{error}");
         let error = refused(&|metric| set_envelope(metric, state.payload.clone()));
-        assert!(error.contains("without a lineage frame"), "{error}");
+        assert!(error.contains("without a sequence frame"), "{error}");
         let error = refused(&|metric| metric.metadata.retain(|kv| kv.key != "asap.producer_epoch"));
         assert!(error.contains("asap.producer_epoch"), "{error}");
     }
