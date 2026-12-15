@@ -7,9 +7,10 @@ It owns the windowing logic for the Rust edge runtime, and — under the
 
 A host translates its native event into an `Observation`, hands it to a
 `Precompute`, and translates each emitted `StateEnvelope` back to its
-own format. A sketch envelope's payload is the sketch's full state as the
-self-describing ASAPv1 envelope from `asap_sketchlib`; there are no
-deltas.
+own format. A sketch envelope's payload is the sketch's state as the
+self-describing ASAPv1 envelope from `asap_sketchlib`: an `asap_sketches`
+window's full state, or a collector view's full or delta (its state
+sequence says which).
 
 ## Module map
 

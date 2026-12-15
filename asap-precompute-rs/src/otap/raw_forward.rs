@@ -16,7 +16,6 @@
 //!   config: {collector_views: /etc/asap/collector-views.json}
 //! ```
 
-use asap_collector_contract::state_sequence::push_uleb128;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -192,8 +191,8 @@ fn copy_message(
         if dropped == 0 {
             out.extend_from_slice(field.whole);
         } else {
-            push_uleb128(out, child << 3 | wire_types::LEN);
-            push_uleb128(out, scratch.len() as u64);
+            push_varint(out, child << 3 | wire_types::LEN);
+            push_varint(out, scratch.len() as u64);
             out.extend_from_slice(&scratch);
         }
     }
@@ -338,6 +337,15 @@ static RAW_FORWARD: ProcessorFactory<OtapPdata> = ProcessorFactory {
     wiring_contract: otel_arrow_dfe_engine::wiring_contract::WiringContract::UNRESTRICTED,
     validate_config: otel_arrow_dfe_config::validation::validate_typed_config::<RawForwardConfig>,
 };
+
+/// Appends `value` as a protobuf varint.
+fn push_varint(out: &mut Vec<u8>, mut value: u64) {
+    while value >= 0x80 {
+        out.push(value as u8 | 0x80);
+        value >>= 7;
+    }
+    out.push(value as u8);
+}
 
 #[cfg(test)]
 mod tests {

@@ -1,31 +1,12 @@
 //! What a collector can run, in ASAPPlanner's vocabulary: the JSON
-//! `asap-collector --print-capabilities` prints and a control plane reads
-//! to decide which nodes of an installed plan run on the collector.
-//!
-//! - `executor`: the planner's `DeploymentCapabilities` with its own serde,
-//!   except that each `supported_summaries` entry is the planner's
-//!   `SupportedSummary` wrapped as `{"summary", "input", "parameters"}`
-//!   ([`CollectorSummary`]): the sketches a collector view builds.
-//! - `predicate_ops`: the label comparisons a collector view's `Scan` and
-//!   `Filter` predicates may use.
-//! - `exact_accumulators`: the exact accumulators a collector view builds;
-//!   a control plane places an exact accumulator view on the collector only
-//!   if its kind is listed (absent: none).
-//! - `operators`: the planner `OperatorKind`s the collector runs, with only
-//!   their own limits.
-//! - `placement`: how series are partitioned across collector instances.
-//! - `window_close_delay_ms`: the longest time after a tumbling window's
-//!   end before the collector emits it.
+//! `asap-collector --print-capabilities` prints ([`CollectorCapabilities`])
+//! and a control plane reads to place an installed plan's nodes.
 
 use std::collections::BTreeMap;
 
-use asap_types::deployment_capabilities::{
-    CandidateDescription, DeploymentCapabilities, ExclusionSource, SupportedSummary,
-};
+use asap_types::deployment_capabilities::{DeploymentCapabilities, SupportedSummary};
 use asap_types::ir::operator::OperatorKind;
 use asap_types::ir::scalar::CompareOpKind;
-use asap_types::plan::physical_asap_dag::PhysicalASAPDAGNode;
-use asap_types::stages::PhysicalProperties;
 use asap_types::summary_type::ExactKind;
 use serde::{Deserialize, Serialize, Serializer};
 
@@ -39,13 +20,17 @@ pub struct CollectorCapabilities {
     /// [`CAPABILITIES_VERSION`].
     pub capabilities_version: u32,
     /// The planner's executor capabilities, with the collector's sketch
-    /// entries.
+    /// entries. A control plane places views by `supported_summaries`
+    /// only; it does not read the other fields, such as
+    /// `excluded_candidates`.
     pub executor: ExecutorCapabilities,
     /// Comparisons of a label column with a `Utf8` literal, for every
     /// operator that takes a predicate.
     pub predicate_ops: Vec<CompareOpKind>,
     /// The exact accumulators a collector view builds, by `ExactKind`'s
-    /// serde names. Absent: none.
+    /// serde names: a control plane places an exact accumulator view on the
+    /// collector, and the collector loads one, only if
+    /// `exact_accumulators.contains(&kind)`. Absent: none.
     #[serde(default)]
     pub exact_accumulators: Vec<ExactKind>,
     /// The operators the collector runs.
@@ -54,29 +39,6 @@ pub struct CollectorCapabilities {
     pub placement: Placement,
     /// The longest time after a window's end before it is emitted.
     pub window_close_delay_ms: u64,
-}
-
-impl CollectorCapabilities {
-    /// The capability of `executor` that rules out `node` in the planner's
-    /// reading: the source of the first of its exclusions
-    /// (`DeploymentCapabilities::exclusions`) that matches the node's
-    /// operator, θ, timing and lifetime. `None` when none does, e.g. for
-    /// an ingestion-time exact `Sum` chain.
-    pub fn exclusion_of(&self, node: &PhysicalASAPDAGNode) -> Option<ExclusionSource> {
-        let candidate = CandidateDescription {
-            operator: &node.payload,
-            parameters: node.parameters.as_ref(),
-            physical_properties: PhysicalProperties::new(node.output_state.timing, node.lifetime)
-                .ok()?,
-            read_summary_type: None,
-        };
-        self.executor
-            .deployment_capabilities()
-            .exclusions()
-            .into_iter()
-            .find(|excluded| excluded.exclusion.matches(&candidate))
-            .map(|excluded| excluded.source)
-    }
 }
 
 /// `executor`: `DeploymentCapabilities` with its planner serde, except that
@@ -89,22 +51,6 @@ pub struct ExecutorCapabilities {
     pub supported_summaries: Vec<CollectorSummary>,
     /// Every other field; its own `supported_summaries` is `None`.
     pub rest: DeploymentCapabilities,
-}
-
-impl ExecutorCapabilities {
-    /// The planner's `DeploymentCapabilities` these state: `rest` with the
-    /// entries' `summary` fields as its `supported_summaries`.
-    pub fn deployment_capabilities(&self) -> DeploymentCapabilities {
-        DeploymentCapabilities {
-            supported_summaries: Some(
-                self.supported_summaries
-                    .iter()
-                    .map(|entry| entry.summary.clone())
-                    .collect(),
-            ),
-            ..self.rest.clone()
-        }
-    }
 }
 
 impl Serialize for ExecutorCapabilities {
@@ -322,12 +268,5 @@ mod tests {
         assert!(serde_json::from_value::<CollectorCapabilities>(unknown).is_err());
         json["executor"]["surprise"] = 1.into();
         assert!(serde_json::from_value::<CollectorCapabilities>(json).is_err());
-    }
-
-    /// `executor`'s planner reading lists its entries' summaries.
-    #[test]
-    fn deployment_capabilities_list_the_entries_summaries() {
-        let deployment = example().executor.deployment_capabilities();
-        assert_eq!(deployment.supported_summaries.unwrap().len(), 1);
     }
 }

@@ -1,7 +1,7 @@
 //! Builds the states of an installed plan's collector views on
 //! ASAPPlanner's executor.
 //!
-//! Views of one source metric, tumbling width, retention and value domain
+//! Views of one source metric, tumbling width, retention and accepted-values key
 //! form a refresh group; each open window `(end - width, end]` of a group is one
 //! executor ingestion run fed by a stream `DataStore`. A sample closes the
 //! group's windows ending before its own; [`ViewExecutor::close_idle`]
@@ -49,13 +49,12 @@ use futures::StreamExt;
 use super::codec::ScalarPoint;
 use super::config::SKETCH_TYPES;
 use super::views_file::{CollectorView, CollectorViews};
-use crate::envelope::{SketchType, StateEnvelope, ViewIdentity};
+use crate::envelope::{SketchType, StateEnvelope, StateSequence, ViewIdentity};
 use crate::matchers::write_series_key;
 use crate::observation::{KeyValue, Observation, ObservationValueKind, SourceDescriptor};
 use crate::window::{idle_closed_through_ms, take_closed_windows, window_end_ms};
 use asap_collector_contract::exact_state::frame_exact_state;
 use asap_collector_contract::prometheus_labels::ResourceLabels;
-use asap_collector_contract::StateSequence;
 
 /// The memory one window's run may hold (its states and queued batches)
 /// before the executor fails it.
@@ -89,8 +88,8 @@ pub struct ViewExecutor {
 }
 
 /// What one view did with the samples of its metric so far. The views of a
-/// refresh group share its windows, retention and value domain, so a sample
-/// dropped or rejected for one is dropped or rejected for each; a value one
+/// refresh group share its windows, retention and accepted-values key, so a
+/// sample dropped or rejected for one is dropped or rejected for each; a value one
 /// view's summary refuses is rejected for that view's group only.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ViewSampleCounts {
@@ -134,8 +133,8 @@ struct SourceMetric {
     groups: Vec<RefreshGroup>,
     /// Reused buffer for the series key of the point being interned.
     key: String,
-    /// Resource attributes that are labels (Prometheus'
-    /// `otlp.promote_resource_attributes`), by their OTLP names.
+    /// Resource attributes that are labels (`collector-views.json`'s
+    /// `promote_resource_attributes`), by their OTLP names.
     promote_resource_attributes: Arc<[String]>,
     /// Per series id, its code in the batch being built (`u32::MAX`: none).
     codes: Vec<u32>,
@@ -155,18 +154,19 @@ struct Series {
     prometheus_labels: Vec<KeyValue>,
     source: Arc<SourceDescriptor>,
     /// The latest window end (ms), over the groups, that holds a sample of
-    /// it; once every group has closed it, the series is evicted.
+    /// it; once every group has closed the window after it, the series is
+    /// evicted.
     last_window_end_ms: u64,
 }
 
 /// The views of one source metric, one tumbling width, one retention and
-/// one value domain.
+/// one accepted-values key.
 struct RefreshGroup {
     width_ms: u64,
     retention_ms: u64,
     /// [`accepted_values_key`] of every view of the group.
     accepted_values_key: String,
-    /// The views' output nodes, in [`Self::views`] order.
+    /// The views' root node ids, in [`Self::views`] order.
     roots: Vec<u64>,
     views: Vec<GroupView>,
     /// The distinct `Scan` nodes below the views.
@@ -285,6 +285,8 @@ impl ViewExecutor {
     pub fn with_instance_id(views: &CollectorViews, instance_id: u64) -> Result<Self, Error> {
         let roots: Vec<u64> = views.views.iter().map(|v| v.identity.node_id).collect();
         let compiled = compile(&views.dag, &[], &roots)?;
+        let promote_resource_attributes: Arc<[String]> =
+            views.promote_resource_attributes.clone().into();
         let mut metrics: HashMap<String, SourceMetric, ahash::RandomState> = HashMap::default();
         for (index, view) in views.views.iter().enumerate() {
             let metric = metrics
@@ -297,7 +299,7 @@ impl ViewExecutor {
                     groups: Vec::new(),
                     key: String::new(),
                     codes: Vec::new(),
-                    promote_resource_attributes: Arc::from([]),
+                    promote_resource_attributes: Arc::clone(&promote_resource_attributes),
                 });
             let accepted_values_key = accepted_values_key(view, &views.dag);
             let group = match metric.groups.iter().position(|g| {
@@ -414,18 +416,6 @@ impl ViewExecutor {
         self.send(&mut emitted);
         self.finish_runs(&mut emitted, false, true);
         emitted
-    }
-
-    /// Makes the resource attributes `names` (OTLP names) labels of every
-    /// series of their resource, as Prometheus' and ASAPQuery-backend's
-    /// `promote_resource_attributes` do; set it to the backend's list.
-    /// Call before the first sample.
-    pub fn promote_resource_attributes(mut self, names: Vec<String>) -> Self {
-        let names: Arc<[String]> = names.into();
-        for metric in self.metrics.values_mut() {
-            metric.promote_resource_attributes = Arc::clone(&names);
-        }
-        self
     }
 
     /// Like [`Self::flush`], then closes every window ending before the
@@ -621,8 +611,12 @@ impl SourceMetric {
         id
     }
 
-    /// Evicts every series whose windows have all closed, in every group;
-    /// none while a late run is open, which may hold any series.
+    /// Evicts every series absent for a whole window: the window after its
+    /// last one, of the widest group, has closed in every group. A series
+    /// seen in every window is never evicted, so it is interned once, even
+    /// when its next sample comes in a later request than the one that
+    /// closes its window. None while a late run is open, which may hold any
+    /// series.
     fn evict_closed_series(&mut self) {
         if self.groups.iter().any(|g| !g.late_runs.is_empty()) {
             return;
@@ -633,11 +627,12 @@ impl SourceMetric {
             .map(|g| g.closed_through_ms)
             .min()
             .unwrap_or(0);
+        let widest_ms = self.groups.iter().map(|g| g.width_ms).max().unwrap_or(0);
         let evicted = self.free_ids.len();
         for (id, slot) in self.series.iter_mut().enumerate() {
             if slot
                 .as_ref()
-                .is_some_and(|s| s.last_window_end_ms <= closed_through_ms)
+                .is_some_and(|s| s.last_window_end_ms + widest_ms <= closed_through_ms)
             {
                 let series = slot.take().expect("checked");
                 self.ids.remove(&series.key);
@@ -690,8 +685,7 @@ impl RefreshGroup {
                     .expect("the loader accepts only SKETCH_TYPES sketches")
                     .sketch_type
             }
-            // The loader accepts only the families the capabilities do not
-            // exclude: `Sum`, `Count`, `Min` and `Max`.
+            // The loader accepts only the capabilities' `exact_accumulators`.
             SummaryFamily::Exact(_) => SketchType::Exact,
             other => {
                 return Err(Error::Invalid(format!(
@@ -1133,17 +1127,13 @@ fn prometheus_labels(
 
 /// Which values the summary of `view` (a node of `dag`) takes, as a key:
 /// views share a refresh group, and so every sample, only when their keys are
-/// equal. An exact `Sum`, `Count`, `Min` or `Max` takes every value but a
-/// stale marker (the executor's one rule for the four); any other summary
-/// takes what its type and parameters take (a DDSketch's range depends on
-/// its α).
+/// equal. An exact accumulator (the loader accepts only those the
+/// capabilities' `exact_accumulators` list) takes every value but a stale
+/// marker (the executor's one rule for them); any other summary takes what
+/// its type and parameters take (a DDSketch's range depends on its α).
 fn accepted_values_key(view: &CollectorView, dag: &PhysicalASAPDAG) -> String {
-    use asap_types::summary_type::ExactKind;
-    if let SummaryFamily::Exact(
-        ExactKind::Sum | ExactKind::Count | ExactKind::Min | ExactKind::Max,
-    ) = view.summary
-    {
-        return "exact Sum, Count, Min or Max".to_string();
+    if let SummaryFamily::Exact(_) = view.summary {
+        return "exact accumulator".to_string();
     }
     let node = dag
         .nodes
@@ -1189,7 +1179,7 @@ fn state_bytes(
 ) -> Result<(Vec<u8>, Option<u64>), Error> {
     match summary {
         SummaryFamily::Sketch(sketch) => {
-            let (bytes, count) = asapv1(sketch, states, index)?;
+            let (bytes, count) = sketch_state_bytes(sketch, states, index)?;
             Ok((bytes, Some(count)))
         }
         SummaryFamily::Exact(kind) => {
@@ -1207,7 +1197,7 @@ fn state_bytes(
 }
 
 /// State `index` of `states` as ASAPv1 bytes, and the samples it holds.
-fn asapv1(
+fn sketch_state_bytes(
     sketch: SketchAlgorithm,
     states: &StateColumn,
     index: usize,
@@ -1848,14 +1838,11 @@ mod tests {
         }
         assert_eq!(late_states.len(), 2);
         assert_eq!(late_states[0].payload, late_states[1].payload);
-        let state_sequences: Vec<(u64, Option<u64>)> = late_states
+        let sequences: Vec<u64> = late_states
             .iter()
-            .map(|c| {
-                let l = c.state_sequence.unwrap();
-                (l.sequence, l.base_sequence())
-            })
+            .map(|c| c.state_sequence.unwrap().sequence)
             .collect();
-        assert_eq!(state_sequences, [(1, Some(0)), (2, Some(1))]);
+        assert_eq!(sequences, [1, 2], "two deltas, on 0 and on 1");
     }
 
     /// A restarted collector (a new executor, so a new instance id) starts its own
@@ -2135,9 +2122,9 @@ mod tests {
         }
     }
 
-    /// A series is evicted once every window holding it has closed, and its
-    /// id reused by the next new series; a series seen again is interned
-    /// anew and its states keep its own attributes.
+    /// A series is evicted once the window after its last one has closed,
+    /// and its id reused by the next new series; a series seen again is
+    /// interned anew and its states keep its own attributes.
     #[test]
     fn closed_series_are_evicted_and_ids_reused() {
         let views = super::super::views_file::parse(Q01).unwrap();
@@ -2145,15 +2132,15 @@ mod tests {
         executor.observe(&sample(0, T - 1_000, 1.0));
         executor.observe(&sample(1, T - 1_000, 2.0));
         states(executor.flush());
-        // Series 2 only, in the next window: 0 and 1 are evicted.
-        executor.observe(&sample(2, T + 1_000, 3.0));
+        // Series 2 only, two windows later: 0 and 1 are evicted.
+        executor.observe(&sample(2, T + 6_000, 3.0));
         assert_eq!(states(executor.flush()).len(), 2);
         let metric = &executor.metrics["data"];
         assert_eq!(metric.ids.len(), 1);
         assert_eq!(metric.series.iter().flatten().count(), 1);
         assert_eq!(metric.free_ids.len(), 2);
         // Series 1 again: it takes a freed id.
-        executor.observe(&sample(1, T + 2_000, 4.0));
+        executor.observe(&sample(1, T + 7_000, 4.0));
         let drained = states(executor.drain());
         assert_eq!(executor.metrics["data"].series.len(), 3);
         let mut labels: Vec<String> = drained
@@ -2169,6 +2156,26 @@ mod tests {
             .collect();
         labels.sort();
         assert_eq!(labels, ["l1", "l2"]);
+    }
+
+    /// A series whose next sample arrives in a later request of the next
+    /// window keeps its id: closing a window evicts only the series absent
+    /// for a whole window after their last one, so a steady series is
+    /// interned (and its labels translated) once.
+    #[test]
+    fn a_series_seen_every_window_keeps_its_id() {
+        let views = super::super::views_file::parse(Q01).unwrap();
+        let mut executor = ViewExecutor::new(&views).unwrap();
+        executor.observe(&sample(0, T - 1_000, 1.0));
+        executor.observe(&sample(1, T - 1_000, 2.0));
+        states(executor.flush());
+        // Series 0 first in the next window closes the window ending at T;
+        // series 1 arrives in a later request of the same window.
+        executor.observe(&sample(0, T + 1_000, 3.0));
+        states(executor.flush());
+        assert!(executor.metrics["data"].free_ids.is_empty(), "none evicted");
+        executor.observe(&sample(1, T + 2_000, 4.0));
+        assert_eq!(states(executor.drain()).len(), 2);
     }
 
     /// Hashes everything to 0 (see [`IdentityHasher`]).
@@ -2282,7 +2289,6 @@ mod tests {
             drained[0].resource_labels,
             [KeyValue::new("service.name", "j0")]
         );
-        assert!(executor.metrics["data"].by_identity.is_empty(), "evicted");
     }
 
     /// Attribute sets that differ only in how their bytes split into keys,
@@ -2327,6 +2333,76 @@ mod tests {
         assert!(drained.iter().all(|s| s.count == 2), "{drained:?}");
     }
 
+    /// Non-string attribute values are labels under the text the contract's
+    /// rule gives them (`prometheus_labels::AttributeValue::label_text`), as
+    /// on the backend's raw path: points that differ only in an int
+    /// attribute are two series, and each state carries its value's text.
+    #[test]
+    fn non_string_attributes_are_labels_by_their_text() {
+        use otel_arrow_dfe_pdata::proto::opentelemetry::common::v1::{
+            any_value::Value, AnyValue, KeyValue as Attribute,
+        };
+        use otel_arrow_dfe_pdata::proto::opentelemetry::metrics::v1::{
+            Gauge, Metric, MetricsData, NumberDataPoint, ResourceMetrics, ScopeMetrics,
+        };
+        use otel_arrow_dfe_pdata::proto::OtlpProtoMessage;
+        use otel_arrow_dfe_pdata::OtapPayload;
+        let typed = |key: &str, value: Value| Attribute {
+            key: key.into(),
+            value: Some(AnyValue { value: Some(value) }),
+        };
+        let point = |code: i64, ts: u64| {
+            NumberDataPoint::build()
+                .time_unix_nano(ts * 1_000_000)
+                .value_double(1.0)
+                .attributes(vec![
+                    typed("label_0", Value::StringValue("l0".into())),
+                    typed("code", Value::IntValue(code)),
+                    typed("ok", Value::BoolValue(code < 300)),
+                    typed("ratio", Value::DoubleValue(1.5)),
+                    typed("raw", Value::BytesValue(vec![1, 2])),
+                ])
+                .finish()
+        };
+        let data = MetricsData::new(vec![ResourceMetrics {
+            scope_metrics: vec![ScopeMetrics {
+                metrics: vec![Metric::build()
+                    .name("data")
+                    .data_gauge(Gauge::new(vec![
+                        point(200, T - 2_000),
+                        point(500, T - 1_000),
+                    ]))
+                    .finish()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }]);
+        let pdata = OtapPdata::new_todo_context(
+            OtapPayload::try_from(OtlpProtoMessage::Metrics(data)).expect("from OTLP"),
+        );
+        let views = super::super::views_file::parse(Q01).unwrap();
+        let mut executor = ViewExecutor::new(&views).unwrap();
+        decode(&mut executor, pdata);
+        let mut labels: Vec<Vec<KeyValue>> = states(executor.drain())
+            .into_iter()
+            .map(|state| {
+                assert_eq!(state.count, 1);
+                state.labels
+            })
+            .collect();
+        labels.sort_by(|a, b| a[1].value.cmp(&b[1].value));
+        let expected = |code: &str, ok: &str| {
+            vec![
+                KeyValue::new("label_0", "l0"),
+                KeyValue::new("code", code),
+                KeyValue::new("ok", ok),
+                KeyValue::new("ratio", "1.5"),
+                KeyValue::new("raw", "[1, 2]"),
+            ]
+        };
+        assert_eq!(labels, [expected("200", "true"), expected("500", "false")]);
+    }
+
     /// An evicted series' identity is forgotten with it, so a freed id taken
     /// by another series is not found under the old identity.
     #[test]
@@ -2338,10 +2414,10 @@ mod tests {
         let l1: Attributes<'_> = &[("label_0", "l1")];
         decode(&mut executor, request(&[(none, l0, T - 1_000, 1.0)]));
         states(executor.flush());
-        // Series l1 in the next window takes l0's id once l0 is evicted.
-        decode(&mut executor, request(&[(none, l1, T + 1_000, 2.0)]));
+        // Series l1 two windows later takes l0's id once l0 is evicted.
+        decode(&mut executor, request(&[(none, l1, T + 6_000, 2.0)]));
         states(executor.flush());
-        decode(&mut executor, request(&[(none, l0, T + 2_000, 3.0)]));
+        decode(&mut executor, request(&[(none, l0, T + 7_000, 3.0)]));
         let metric = &executor.metrics["data"];
         assert_eq!(metric.series.iter().flatten().count(), 2);
         assert_eq!(metric.by_identity.len(), 2);
@@ -2627,10 +2703,7 @@ mod tests {
                     (end - 5_000, end)
                 );
                 assert_eq!(state.count, count, "{kind:?} {end}");
-                let header = format!(
-                    "01{:02x}",
-                    asap_collector_contract::exact_state::exact_kind_byte(kind).unwrap()
-                );
+                let header = hex(&frame_exact_state(kind, &[]).unwrap());
                 assert_eq!(hex(&state.payload), header + &record, "{kind:?} {end}");
             }
         }

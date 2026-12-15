@@ -17,7 +17,7 @@
 //! shutdown) as the window's own state is; ASAPQuery-backend merges it into
 //! the committed window.
 //!
-//! Every state carries its place in its state sequence ([`asap_collector_contract::StateSequence`]):
+//! Every state carries its place in its state sequence ([`crate::envelope::StateSequence`]):
 //! the processor's collector instance id, drawn at start, as the metric's
 //! `asap.collector_instance_id` metadata, and the record's sequence number in the
 //! sequence frame in front of its `asap.state` bytes. A restarted collector has
@@ -77,13 +77,6 @@ pub struct CollectorViewsConfig {
     /// with fresh partial states. Absent: a window is emitted at its close.
     #[serde(default)]
     pub open_window_emit_interval_ms: Option<u64>,
-    /// Resource attributes that are labels of every series of their
-    /// resource, by their OTLP names (`deployment.environment`): the same
-    /// list as ASAPQuery-backend's (Prometheus' `otlp.promote_resource_attributes`),
-    /// so the views key series by the labels the backend gives them.
-    /// Absent: none.
-    #[serde(default)]
-    pub promote_resource_attributes: Vec<String>,
 }
 
 /// The view a metric set counts for: its node id in the installed plan
@@ -268,9 +261,7 @@ fn create(
         .map(|v| Duration::from_millis(v.tumbling_window_width_ms))
         .min()
         .unwrap_or(MAX_TUMBLING_TIMER_PERIOD);
-    let executor = ViewExecutor::new(&views)
-        .map_err(|e| format!("collector_views: {e}"))?
-        .promote_resource_attributes(config.promote_resource_attributes.clone());
+    let executor = ViewExecutor::new(&views).map_err(|e| format!("collector_views: {e}"))?;
     let metrics = views
         .views
         .iter()

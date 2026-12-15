@@ -5,17 +5,18 @@
 
 use std::sync::Arc;
 
-use asap_collector_contract::StateSequence;
-
 use crate::observation::{KeyValue, SourceDescriptor};
 
 /// The collector view a state belongs to, in ASAPPlanner's terms: within the
 /// installed plan `plan_id`, the view at node `node_id`, whose stored state is
-/// `view_state_key`. The OTAP codec writes it as the state's metric metadata
-/// (`asap.plan_id`, `asap.node_id`, `asap.view_state_key`).
+/// `view_state_key` over `view_selection` (the view's match key,
+/// `asap_collector_contract::view_match::ViewMatchKey`). The OTAP codec
+/// writes it as the state's metric metadata (`asap.plan_id`, `asap.node_id`,
+/// `asap.view_state_key`, `asap.view_selection`).
 ///
 /// Example: `{plan_id: "9f1c…", node_id: 1, view_state_key:
-/// "{\"definition_id\":\"5597…\",\"window\":{\"tumbling\":{\"width_ms\":5000}},…}"}`.
+/// "{\"definition_id\":\"5597…\",\"window\":{\"tumbling\":{\"width_ms\":5000}},…}",
+/// view_selection: "[{\"columns\":[]}]"}`.
 #[derive(
     Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]
@@ -26,6 +27,22 @@ pub struct ViewIdentity {
     pub node_id: u64,
     /// The planner's `ViewStateKey` of the view, as its JSON text.
     pub view_state_key: String,
+    /// The view's selection (`ViewCoverage::selection`), as its JSON text.
+    pub view_selection: String,
+}
+
+/// A collector view state's place in its state sequence: the records one
+/// collector instance (`collector_instance_id`, the metric's
+/// `asap.collector_instance_id`) sends for one (view, series, window),
+/// numbered from 0 (`sequence`, in the sequence frame around the state's
+/// bytes, `asap_collector_contract::state_sequence`). Record 0 is a full
+/// state; record `n ≥ 1` a delta on record `n − 1`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct StateSequence {
+    /// The collector instance: a random number drawn at start.
+    pub collector_instance_id: u64,
+    /// 0 for a full; a delta's base is `sequence − 1`.
+    pub sequence: u64,
 }
 
 /// Identifies which sketch algorithm produced the envelope's payload
@@ -177,6 +194,7 @@ mod tests {
                 plan_id: "p".into(),
                 node_id: 1,
                 view_state_key: "{}".into(),
+                view_selection: "[]".into(),
             })),
             resource_labels: vec![KeyValue::new("region", "us-east")],
             labels: vec![KeyValue::new("path", "/api")],

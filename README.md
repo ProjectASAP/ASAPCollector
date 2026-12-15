@@ -22,8 +22,8 @@ no manual staging or overlay step:
 
 | Feature | What it adds | Extra dependency |
 |---|---|---|
-| *(default, no features)* | Host-neutral precompute runtime — the sketch types, windowing, overflow policy. No Arrow, no OTAP, no Tokio. | `asap-collector-contract` (with `asap-types`) |
-| `otap` | Plugin config (`otap::config`) and the `sketch.*` carrier keys. | `arrow-array`, `arrow-schema` |
+| *(default, no features)* | Host-neutral precompute runtime — the sketch types, windowing, overflow policy. No Arrow, no OTAP, no Tokio. | — |
+| `otap` | Plugin config (`otap::config`) and the `sketch.*` carrier keys. | `arrow-array`, `arrow-schema`, `asap-collector-contract` (with `asap-types`) |
 | `otap-engine` | The real OTAP node: `AsapSketchesProcessor` (a genuine `local::Processor<OtapPdata>`, `linkme`-registered) and its direct `StateEnvelope <-> OtapPdata` binding (`otap::codec`). | the real `otel-arrow-dfe-*` crates, via a plain git dependency pinned to a specific `open-telemetry/otel-arrow` commit — see `Cargo.toml` |
 
 `otap-engine`'s git dependency is what used to require staging this
@@ -52,7 +52,8 @@ same way it already does for the `asap_sketchlib` git dependency —
   `Vec<Observation>` (decode). A sketch record's `asap.state` is
   the sketch's full state as the self-describing ASAPv1 envelope from
   `asap_sketchlib`; the codec rejects bytes that do not decode as the
-  declared `sketch.type`. There are no deltas.
+  declared `sketch.type`. An `asap_sketches` record is never a delta; a
+  collector view's state may be (its sequence frame says so).
 
 **There is exactly one transport: the pipeline.** `AsapSketchesProcessor`
 sends only via `effect_handler.send_message_with_source_node` — an

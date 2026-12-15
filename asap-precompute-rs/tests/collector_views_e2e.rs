@@ -7,7 +7,7 @@
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use asap_collector_contract::StateSequence;
+use asap_collector_contract::state_sequence::unframe_sequence;
 use asap_precompute_rs::otap::codec::{decode_each, decode_each_scalar, encode_envelopes_to_pdata};
 use asap_precompute_rs::otap::view_executor::ViewExecutor;
 use asap_precompute_rs::otap::views_file;
@@ -313,9 +313,9 @@ fn envelope(point_attributes: &[KeyValue]) -> Vec<u8> {
             _ => None,
         })
         .expect("a asap.state");
-    let (sequence, asapv1) = StateSequence::unframe(&framed).expect("a sequence frame");
+    let (sequence, state_bytes) = unframe_sequence(&framed).expect("a sequence frame");
     assert_eq!(sequence, 0, "an on-time state is its window's full");
-    asapv1.to_vec()
+    state_bytes.to_vec()
 }
 
 /// The OTLP received is the OTLP sent: one Summary point per series under
@@ -371,6 +371,13 @@ fn otlp_in_view_states_out() {
                         (
                             "asap.view_state_key".into(),
                             views.views[0].identity.view_state_key.clone()
+                        )
+                    );
+                    assert_eq!(
+                        metadata[3],
+                        (
+                            "asap.view_selection".into(),
+                            views.views[0].identity.view_selection.clone()
                         )
                     );
                     let Some(Data::Summary(summary)) = &metric.data else {
@@ -503,9 +510,8 @@ fn emitted_states(in_place: bool) -> Vec<MetricsData> {
 /// observations: with open-window emission off, every state is its window's
 /// full (sequence 0), and removing `asap.collector_instance_id` from each metric's
 /// metadata and the full's sequence frame from each point's `asap.state`
-/// leaves exactly the message the golden file holds (the file predates
-/// state sequences and is unchanged). Set `ASAP_UPDATE_GOLDEN=1` to rewrite the file from the
-/// stripped messages.
+/// leaves exactly the message the golden file holds. Set
+/// `ASAP_UPDATE_GOLDEN=1` to rewrite the file from the stripped messages.
 #[test]
 fn emitted_states_match_the_golden_bytes() {
     let emitted = emitted_states(true);
