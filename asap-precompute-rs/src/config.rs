@@ -353,17 +353,11 @@ impl PrecomputeConfig {
     pub(crate) fn write_series_key_for(&self, buf: &mut String, obs: &Observation) {
         use crate::matchers::write_series_key;
         if self.global_aggregation {
-            write_series_key(buf, self.agg_id, &[], &[], &[]);
+            write_series_key(buf, &[], &[], &[]);
         } else if self.omit_resource_attrs {
-            write_series_key(buf, self.agg_id, &[], &obs.labels, &self.aggregate_by);
+            write_series_key(buf, &[], &obs.labels, &self.aggregate_by);
         } else {
-            write_series_key(
-                buf,
-                self.agg_id,
-                &obs.resource_labels,
-                &obs.labels,
-                &self.aggregate_by,
-            );
+            write_series_key(buf, &obs.resource_labels, &obs.labels, &self.aggregate_by);
         }
     }
 
@@ -378,12 +372,12 @@ impl PrecomputeConfig {
         labels: &[KeyValue],
     ) -> String {
         if self.global_aggregation {
-            return crate::matchers::series_key(self.agg_id, &[], &[], &[]);
+            return crate::matchers::series_key(&[], &[], &[]);
         }
         if self.omit_resource_attrs {
-            return crate::matchers::series_key(self.agg_id, &[], labels, &self.aggregate_by);
+            return crate::matchers::series_key(&[], labels, &self.aggregate_by);
         }
-        crate::matchers::series_key(self.agg_id, resource_labels, labels, &self.aggregate_by)
+        crate::matchers::series_key(resource_labels, labels, &self.aggregate_by)
     }
 }
 

@@ -312,10 +312,11 @@ const AT_LEAST_ONE: ParameterRange = ParameterRange {
 };
 
 /// The KLL `k` range `asap_sketchlib` builds: it clamps `k` to
-/// `[DEFAULT_M, MAX_K]` (`sketches::kll`, both crate-private there), so a
-/// `k` outside it would build a different sketch than the one asked for.
+/// `[DEFAULT_M, MAX_K]` (`sketches::kll`; `DEFAULT_M` is crate-private
+/// there, `MAX_K` is the planner's `KLL_MAX_K`), so a `k` outside it would
+/// build a different sketch than the one asked for.
 const KLL_MIN_K: f64 = 8.0;
-const KLL_MAX_K: f64 = 26_602.0;
+const KLL_MAX_K: f64 = asap_types::summary_type::KLL_MAX_K as f64;
 
 /// The precision of the collector's HLL (`asap_sketchlib::HyperLogLog`).
 const HLL_PRECISION: f64 = 14.0;

@@ -1,81 +1,19 @@
-//! Builds the states of an installed plan's collector views on ASAPPlanner's
-//! executor (`asap-executor`), the engine the backend builds the same views
-//! with.
+//! Builds the states of an installed plan's collector views on
+//! ASAPPlanner's executor.
 //!
-//! [`ViewExecutor::new`] compiles the collector sub-DAG of a loaded
-//! `collector-views.json` once ([`compile`], every output a root). The views
-//! of one source metric and one tumbling width form a run group: each window
-//! `(end - width, end]` of a group is one executor ingestion run
-//! ([`RunContext`] with `Scope::Ingestion`, [`CompiledPhysicalDAG::instantiate`],
-//! `execute_ingestion` over the group's outputs), started when the window
-//! receives its first sample. The run's `Scan`s read a [`DataStore`] whose raw
-//! data is a stream: each received batch of points becomes one Arrow batch
-//! per `Scan` schema, sent to every open run it falls in, so one batch of a
-//! metric reaches every view reading it. The executor re-applies the window
-//! bounds and the views' label predicates.
+//! Views of one source metric, tumbling width, retention and value domain
+//! form a run group; each open window `(end - width, end]` of a group is one
+//! executor ingestion run fed by a stream `DataStore`. A sample closes the
+//! group's windows ending before its own; [`ViewExecutor::close_idle`]
+//! closes by wall clock. Late samples within retention go to a correction
+//! run of their window. [`ViewExecutor::emit_open`] seals open windows
+//! without closing them. Each emitted state carries a [`StateSequence`]
+//! (sequence 0 = full, n = delta on n − 1). Runs execute on one
+//! single-threaded [`LocalPool`], driven to a stall after every batch and
+//! every close.
 //!
-//! Series: a metric's series is its Prometheus label set, the labels
-//! ASAPQuery-backend gives the same points on its raw path
-//! ([`asap_collector_contract::prometheus_labels`]: `service.name` is `job`,
-//! `http.method` is `http_method`, an empty attribute is no label, a
-//! resource attribute is no label unless promoted). Points whose attributes
-//! give one label set are one series, with one state per view and window
-//! and one state sequence, as the backend keys them. Each series is interned to a
-//! dense id on its first point, and the attributes of that first point and
-//! its scope kept for the output (the backend translates them to the same
-//! label set) until every window holding it has closed; the id is then
-//! reused. The `$promql_series_identity` column carries the id as
-//! decimal text: a collector view is a leaf chain (`planner_views` refuses
-//! anything else), which only groups by it, so the text need not be the
-//! label map's canonical JSON. Label columns hold the series' Prometheus
-//! label of their name, empty when it has none, as the executor's own PromQL
-//! label columns read a missing label.
-//!
-//! Windows close as `asap_sketches` closes them, per run group: a sample
-//! closes every window of its group ending before its own window starts, and
-//! [`ViewExecutor::close_idle`] every window ending before a time (the
-//! processor's idle timer). Closing a window ends its run's streams; the run
-//! seals its states, each encoded into a [`SketchEnvelope`] carrying the
-//! view's identity, the series' attributes and the window: a sketch as its
-//! ASAPv1 bytes, an exact accumulator (`Sum`, `Count`, `Min`, `Max`) as
-//! the header of `asap_collector_contract::exact_state`, then the executor's
-//! view layout of it (`StateColumn::view_bytes`, its fixed-width
-//! little-endian record, e.g. a `Sum`'s sum, compensation and whether it saw
-//! a sample), the bytes ASAPQuery-backend keeps for the state it builds of
-//! the same view. A sketch's state counts its samples; an exact state's
-//! window counts them as they are sent ([`WindowRun::sample_counts`]).
-//!
-//! A sample of a window its group has closed is late. If the window is still
-//! within the views' retention (the view nodes' `retention_ms`, counted back
-//! from the group's newest window), it goes to a correction run of that
-//! window: an ingestion run like the window's own, over the late samples
-//! only. Correction runs close at the next [`ViewExecutor::close_idle`] (the
-//! idle timer, so within a timer period) or [`ViewExecutor::drain`], and
-//! their states ([`Closed::corrections`]) are encoded exactly as the
-//! window's own: the same view, series and window, the state of the late
-//! samples. ASAPQuery-backend merges a correction into the committed window:
-//! a sketch by its merge, an exact state by its own (sums and counts add, a
-//! minimum or maximum is the smaller or larger).
-//! A late sample beyond retention is dropped, and a value a view's sketch
-//! refuses (NaN, ±Inf, a DDSketch magnitude outside its range) is rejected:
-//! both are counted per view, as is every sample a view takes
-//! ([`ViewExecutor::counts`]). A run that fails anyway loses that window
-//! only ([`Closed::failures`]).
-//!
-//! Emissions and state sequences: [`ViewExecutor::emit_open`] seals every open
-//! window's current run without closing the window (a later sample starts a
-//! new run), so a window may be emitted several times: open, at its close,
-//! and in corrections. Each emission holds the samples taken since the
-//! previous one. Per run group, window and series (keyed by a hash of the
-//! series key, which outlives its reusable id) the executor numbers the
-//! emissions 0, 1, 2, … within its producer epoch, kept while the window is
-//! within retention: 0 is a full, every later one a delta on the one before
-//! ([`StateSequence`]). For DDSketch a delta is exactly the new samples' bucket
-//! counts; for KLL it is a KLL of the new samples, which merges within the
-//! sketch's rank error.
-//!
-//! Runs execute on one single-threaded [`LocalPool`], driven to a stall after
-//! every batch and every close; nothing here blocks.
+//! See `docs/data_model.md` (collector views) for series identity, the
+//! state encoding and the state sequence rules.
 
 use std::cell::RefCell;
 use std::collections::btree_map::Entry;
@@ -90,19 +28,19 @@ use asap_executor::arrow::array::{
 use asap_executor::arrow::datatypes::UInt32Type;
 use asap_executor::factory::{create_planner_accumulator, AccumulatorUpdater};
 use asap_executor::physical_planner::{compile, CompiledPhysicalDAG};
-use asap_executor::planner::ir::operator::Source;
-use asap_executor::planner::ir::scalar::{resolve_column_ref, ColumnRef};
-use asap_executor::planner::ir::schema::{DataType, FieldDataType, PROMQL_SERIES_IDENTITY};
-use asap_executor::planner::ir::{ASAPOp, Operator};
-use asap_executor::planner::plan::materialized_view::MaterializedView;
-use asap_executor::planner::plan::physical_asap_dag::{PhysicalASAPDAG, PhysicalASAPNodeId};
-use asap_executor::planner::summary_type::SummaryFamily;
 use asap_executor::runtime::{IngestionOutputs, Limits, OutputStream, RunContext, Scope};
 use asap_executor::sources::{DataStore, MaterializedViewRequest, RawDataRequest};
 use asap_executor::summary_kernels::{DDSketchAccumulator, DatasketchesKLLAccumulator};
 use asap_executor::values::{Batch, BatchColumn, SchemaRef, StateColumn};
 use asap_executor::Error;
 use asap_sketchlib::SketchAlgorithm;
+use asap_types::ir::operator::Source;
+use asap_types::ir::scalar::{resolve_column_ref, ColumnRef};
+use asap_types::ir::schema::{DataType, FieldDataType, PROMQL_SERIES_IDENTITY};
+use asap_types::ir::{ASAPOp, Operator};
+use asap_types::plan::materialized_view::MaterializedView;
+use asap_types::plan::physical_asap_dag::{PhysicalASAPDAG, PhysicalASAPNodeId};
+use asap_types::summary_type::SummaryFamily;
 use futures::channel::mpsc::{unbounded, UnboundedReceiver, UnboundedSender};
 use futures::executor::LocalPool;
 use futures::task::LocalSpawnExt;
@@ -114,17 +52,18 @@ use super::planner_views::{CollectorView, PlannerViews};
 use crate::envelope::{SketchEnvelope, SketchType, ViewIdentity};
 use crate::matchers::write_series_key;
 use crate::observation::{KeyValue, Observation, ObservationValueKind, SourceDescriptor};
-use crate::window::window_end_ms;
+use crate::window::{idle_closed_through_ms, take_closed_windows, window_end_ms};
 use asap_collector_contract::exact_state::frame_exact_state;
 use asap_collector_contract::prometheus_labels::ResourceLabels;
 use asap_collector_contract::StateSequence;
 
 /// The memory one window's run may hold (its states and queued batches)
-/// before the executor fails it; well above 100,000 series of a 5 s DDSketch.
+/// before the executor fails it.
 const RUN_MEMORY_LIMIT_BYTES: usize = 1 << 30;
 
 /// An OTLP delta point's temporality, as `asap_sketches` stamps its states.
-const DELTA_TEMPORALITY: i32 = 1;
+const DELTA_TEMPORALITY: i32 =
+    otel_arrow_dfe_pdata_views::views::metrics::AggregationTemporality::Delta as i32;
 
 /// The hasher of [`SourceMetric::by_identity`]. Unit tests hash every
 /// identity alike, so each lookup there is decided by comparing the bytes, as
@@ -487,11 +426,6 @@ impl ViewExecutor {
         self
     }
 
-    /// This instance's producer epoch.
-    pub fn epoch(&self) -> u64 {
-        self.epoch
-    }
-
     /// Like [`Self::flush`], then closes every window ending before the
     /// window holding `now_ms` (the processor's idle timer, `now_ms` already
     /// less its grace) and every correction run.
@@ -499,7 +433,7 @@ impl ViewExecutor {
         let mut closed = Closed::default();
         self.send(&mut closed);
         for group in self.metrics.values_mut().flat_map(|m| &mut m.groups) {
-            let through = window_end_ms(now_ms, group.width_ms).saturating_sub(group.width_ms);
+            let through = idle_closed_through_ms(now_ms, group.width_ms);
             group.closed_through_ms = group.closed_through_ms.max(through);
         }
         self.seal(&mut closed, true, false);
@@ -555,17 +489,8 @@ impl ViewExecutor {
         for (name, metric) in &mut self.metrics {
             for (index, group) in metric.groups.iter_mut().enumerate() {
                 // Dropping `run.senders` ends the run's streams.
-                if group
-                    .windows
-                    .first_key_value()
-                    .is_some_and(|(&end, _)| end <= group.closed_through_ms)
-                {
-                    let still_open = group
-                        .windows
-                        .split_off(&group.closed_through_ms.saturating_add(1));
-                    for (end, run) in std::mem::replace(&mut group.windows, still_open) {
-                        closing.push((name.clone(), index, end, run.finish(), false));
-                    }
+                for (end, run) in take_closed_windows(&mut group.windows, group.closed_through_ms) {
+                    closing.push((name.clone(), index, end, run.finish(), false));
                 }
                 if open {
                     for (end, run) in std::mem::take(&mut group.windows) {
@@ -672,7 +597,7 @@ impl SourceMetric {
     ) -> u32 {
         let prometheus_labels =
             prometheus_labels(resource_labels, labels, &self.promote_resource_attributes);
-        write_series_key(&mut self.key, 0, &[], &prometheus_labels, &[]);
+        write_series_key(&mut self.key, &[], &prometheus_labels, &[]);
         if let Some(&id) = self.ids.get(self.key.as_str()) {
             return id;
         }
@@ -825,7 +750,8 @@ impl RunGroup {
     }
 
     /// Whether a sample at `ts` is on time; an on-time sample closes every
-    /// window ending before its own window starts.
+    /// window ending before its own window starts (the rule of
+    /// `WindowState::window_for`).
     fn admit(&mut self, ts: u64) -> bool {
         if ts <= self.closed_through_ms {
             return false;
@@ -1209,7 +1135,7 @@ fn prometheus_labels(
 /// takes what its type and parameters take (a DDSketch's range depends on
 /// its α).
 fn value_domain(view: &CollectorView, dag: &PhysicalASAPDAG) -> String {
-    use asap_executor::planner::summary_type::ExactKind;
+    use asap_types::summary_type::ExactKind;
     if let SummaryFamily::Exact(
         ExactKind::Sum | ExactKind::Count | ExactKind::Min | ExactKind::Max,
     ) = view.summary
@@ -1229,7 +1155,7 @@ fn value_domain(view: &CollectorView, dag: &PhysicalASAPDAG) -> String {
     }
 }
 
-/// A stable hash of a series key (SipHash with fixed keys), naming the
+/// A hash of a series key, stable within the process, naming the
 /// series across id reuse.
 fn key_hash(key: &str) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -1318,10 +1244,10 @@ fn asapv1(
 mod tests {
     use super::*;
     use crate::observation::ObservationValue;
-    use asap_executor::planner::summary_type::ExactKind;
     use asap_executor::sources::InMemoryDataStore;
     use asap_executor::values::Value;
     use asap_sketchlib::DdSketch;
+    use asap_types::summary_type::ExactKind;
     use otel_arrow_dfe_otap::pdata::OtapPdata;
     use std::collections::BTreeMap as Map;
 
@@ -1947,16 +1873,14 @@ mod tests {
             1
         );
         let mut after = ViewExecutor::new(&views).unwrap();
-        assert_ne!(after.epoch(), before.epoch());
         after.observe(&sample(0, T - 1_000, 3.0));
         let restarted = states(after.drain());
-        assert_eq!(
-            restarted[0].state_sequence,
-            Some(StateSequence {
-                producer_epoch: after.epoch(),
-                sequence: 0
-            })
+        let state_sequence = restarted[0].state_sequence.unwrap();
+        assert_ne!(
+            state_sequence.producer_epoch,
+            first[0].state_sequence.unwrap().producer_epoch
         );
+        assert_eq!(state_sequence.sequence, 0);
         assert_eq!(restarted[0].window_end_ms, T);
     }
 
