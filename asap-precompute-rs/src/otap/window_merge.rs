@@ -42,7 +42,7 @@ use serde::Deserialize;
 
 use super::answer_nodes::{send_gauges, stage_timing};
 use super::codec::{decode_pdata_to_observations, OtapSketchEncoder};
-use crate::envelope::SketchEnvelope;
+use crate::envelope::StateEnvelope;
 use crate::observation::ObservationValueKind;
 use crate::precompute::{PrecomputeError, Sketch};
 use crate::sketches::decode_snapshot;
@@ -67,7 +67,7 @@ fn default_grace() -> Duration {
 }
 
 struct Pending {
-    envelope: SketchEnvelope,
+    envelope: StateEnvelope,
     sketch: Box<dyn Sketch>,
 }
 
@@ -87,7 +87,7 @@ pub struct WindowMerger {
 
 /// Which pending sketch of its window `e` merges into: its metric, sketch
 /// type, view, window start and series ([`crate::matchers::series_key`]).
-fn merge_key(e: &SketchEnvelope) -> String {
+fn merge_key(e: &StateEnvelope) -> String {
     format!(
         "{}|{}|{:?}|{}|{}",
         e.metric_name,
@@ -100,7 +100,7 @@ fn merge_key(e: &SketchEnvelope) -> String {
 
 impl WindowMerger {
     /// Adds one source's sketch for a window.
-    pub fn add(&mut self, envelope: SketchEnvelope) -> Result<(), PrecomputeError> {
+    pub fn add(&mut self, envelope: StateEnvelope) -> Result<(), PrecomputeError> {
         if envelope.window_end_ms <= self.emitted_until {
             self.late += 1;
             return Ok(());
@@ -136,7 +136,7 @@ impl WindowMerger {
     /// Merged envelopes of every window that `sources` messages carried or
     /// that ended `grace` or more before `now_ms`. Sources send windows in
     /// order, so every earlier window is complete too.
-    pub fn due(&mut self, now_ms: u64, grace: Duration, sources: usize) -> Vec<SketchEnvelope> {
+    pub fn due(&mut self, now_ms: u64, grace: Duration, sources: usize) -> Vec<StateEnvelope> {
         let timed_out = now_ms.saturating_sub(grace.as_millis() as u64);
         let complete = self
             .messages
@@ -180,7 +180,7 @@ fn now_ms() -> u64 {
 impl WindowMergeProcessor {
     async fn emit(
         &mut self,
-        envs: Vec<SketchEnvelope>,
+        envs: Vec<StateEnvelope>,
         effects: &mut local::EffectHandler<OtapPdata>,
     ) -> Result<(), Error> {
         if envs.is_empty() {
@@ -204,7 +204,7 @@ impl WindowMergeProcessor {
             .filter(|e| !e.payload.is_empty())
             .map(|e| (e.window_end_ms, e.window_start_ms))
             .collect();
-        let timing: Vec<SketchEnvelope> = windows
+        let timing: Vec<StateEnvelope> = windows
             .into_iter()
             .flat_map(|(end, start)| {
                 let arrived = self.merger.take_arrival(end).unwrap_or(now);
@@ -325,10 +325,10 @@ mod tests {
     use crate::precompute::CardinalitySketch;
     use crate::sketches::HLLWrapper;
 
-    fn hll(values: std::ops::Range<u32>, start: u64) -> SketchEnvelope {
+    fn hll(values: std::ops::Range<u32>, start: u64) -> StateEnvelope {
         let mut sk = HLLWrapper::new();
         values.for_each(|v| sk.update(&v.to_le_bytes()));
-        SketchEnvelope {
+        StateEnvelope {
             sketch_type: SketchType::HLLSketch,
             labels: vec![KeyValue::new("attribute.key", "user.id")],
             window_start_ms: start,
@@ -415,7 +415,7 @@ mod tests {
                 view_state_key: "{}".into(),
             }))
         };
-        let state = |values, node_id| SketchEnvelope {
+        let state = |values, node_id| StateEnvelope {
             view: view(node_id),
             ..hll(values, 0)
         };

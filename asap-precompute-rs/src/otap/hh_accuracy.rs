@@ -42,7 +42,7 @@ use serde::Deserialize;
 
 use super::answer_nodes::{default_k, gauges_pdata, invalid, observations};
 use crate::answers::heavy_hitter_accuracy;
-use crate::envelope::SketchEnvelope;
+use crate::envelope::StateEnvelope;
 use crate::observation::{KeyValue, Observation};
 
 /// Registered URN of the heavy-hitter accuracy observer.
@@ -148,7 +148,7 @@ impl HhAccuracy {
     }
 
     /// Accuracy gauges of the windows that have both methods' answers.
-    fn ready(&mut self) -> Vec<SketchEnvelope> {
+    fn ready(&mut self) -> Vec<StateEnvelope> {
         let done: Vec<Key> = self
             .open
             .iter()
@@ -167,7 +167,7 @@ impl HhAccuracy {
         out
     }
 
-    fn gauges(&self, (end, series): &Key, sketch: Answers, exact: Answers) -> Vec<SketchEnvelope> {
+    fn gauges(&self, (end, series): &Key, sketch: Answers, exact: Answers) -> Vec<StateEnvelope> {
         let list = |mut a: Answers| {
             a.top.sort_by_key(|t| t.0);
             a.top
@@ -180,7 +180,7 @@ impl HhAccuracy {
         labels.push(KeyValue::new("phi", self.config.phi.to_string()));
         // The sketch's accuracy; the store-and-query job reports `method="raw"`.
         labels.push(KeyValue::new("method", "sketch"));
-        let gauge = |metric: &str, value: f64| SketchEnvelope {
+        let gauge = |metric: &str, value: f64| StateEnvelope {
             labels: labels.clone(),
             metric_name: metric.into(),
             window_end_ms: *end,

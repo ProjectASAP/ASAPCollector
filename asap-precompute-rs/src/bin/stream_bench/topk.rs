@@ -6,7 +6,7 @@
 use super::model::{Meta, NormalizedBatch, MAX_PENDING};
 use super::profile::{self, Category};
 use asap_precompute_rs::{
-    envelope::{SketchEnvelope, SketchType},
+    envelope::{SketchType, StateEnvelope},
     observation::{KeyValue, Observation},
     otap::codec::{decode_pdata_to_observations, encode_envelopes_to_pdata},
     precompute::FrequencySketch,
@@ -106,7 +106,7 @@ fn counts_pdata(entries: &[(u64, u64)], total: usize, meta: Meta) -> Result<Otap
 fn sketch_pdata(sketch: &CMSHeapWrapper, count: usize, meta: Meta) -> Result<OtapPdata, String> {
     use asap_precompute_rs::precompute::Sketch;
     let _cpu = profile::scope(Category::PdataCodec);
-    let mut env: SketchEnvelope = meta.envelope(0.0);
+    let mut env: StateEnvelope = meta.envelope(0.0);
     env.sketch_type = SketchType::CountMinSketchWithHeap;
     env.payload = {
         let _cpu = profile::scope(Category::SketchCodec);

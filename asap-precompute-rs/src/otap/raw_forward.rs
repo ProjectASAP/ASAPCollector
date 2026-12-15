@@ -2,7 +2,7 @@
 //! metrics whose only readers are collector views.
 //!
 //! It loads the same `collector-views.json` as the collector views
-//! ([`super::planner_views`]) and drops every metric the file marks
+//! ([`super::views_file`]) and drops every metric the file marks
 //! `backend_reads_raw: false`; every other metric, including one the plan
 //! does not read, passes with its context (a message that drops nothing is
 //! forwarded as received; one that drops some is copied without them, on
@@ -13,7 +13,7 @@
 //! ```yaml
 //! raw_forward:
 //!   type: urn:asap:processor:raw_forward
-//!   config: {planner_views: /etc/asap/collector-views.json}
+//!   config: {collector_views: /etc/asap/collector-views.json}
 //! ```
 
 use asap_collector_contract::state_sequence::push_uleb128;
@@ -51,7 +51,7 @@ use otel_arrow_dfe_telemetry::metrics::MetricSet;
 use otel_arrow_dfe_telemetry_macros::metric_set;
 use serde::Deserialize;
 
-use super::planner_views::{load, PlannerViews};
+use super::views_file::{load, CollectorViews};
 
 /// Registered URN.
 pub const RAW_FORWARD_URN: &str = "urn:asap:processor:raw_forward";
@@ -61,7 +61,7 @@ pub const RAW_FORWARD_URN: &str = "urn:asap:processor:raw_forward";
 #[serde(deny_unknown_fields)]
 pub struct RawForwardConfig {
     /// The control plane's `collector-views.json`.
-    pub planner_views: PathBuf,
+    pub collector_views: PathBuf,
 }
 
 /// What [`filter`] does with one message.
@@ -87,7 +87,7 @@ pub(crate) enum Filtered {
 /// It works on the OTLP bytes without decoding them: the bytes of every
 /// kept field are copied as received, and only the messages holding a
 /// dropped metric get a new length.
-pub(crate) fn filter(pdata: OtapPdata, views: &PlannerViews) -> (Filtered, usize) {
+pub(crate) fn filter(pdata: OtapPdata, views: &CollectorViews) -> (Filtered, usize) {
     if !views.backend_reads_raw.values().any(|reads| !reads) {
         return (Filtered::Forward(pdata), 0);
     }
@@ -140,7 +140,7 @@ struct Copied {
 }
 
 /// Copies an `ExportMetricsServiceRequest` (or `MetricsData`) to `out`.
-fn copy_request(buf: &[u8], views: &PlannerViews, out: &mut Vec<u8>) -> Result<Copied, String> {
+fn copy_request(buf: &[u8], views: &CollectorViews, out: &mut Vec<u8>) -> Result<Copied, String> {
     copy_message(buf, out, METRICS_DATA_RESOURCE_METRICS, |resource, out| {
         copy_message(
             resource,
@@ -269,7 +269,7 @@ struct RawForwardMetrics {
 }
 
 struct RawForward {
-    views: PlannerViews,
+    views: CollectorViews,
     metrics: MetricSet<RawForwardMetrics>,
 }
 
@@ -320,7 +320,7 @@ static RAW_FORWARD: ProcessorFactory<OtapPdata> = ProcessorFactory {
                     error: format!("raw_forward: {e}"),
                 }
             })?;
-        let views = load(&config.planner_views).map_err(|e| {
+        let views = load(&config.collector_views).map_err(|e| {
             otel_arrow_dfe_config::error::Error::InvalidUserConfig {
                 error: format!("raw_forward: {e}"),
             }
@@ -352,8 +352,8 @@ mod tests {
     use otel_arrow_dfe_pdata::proto::opentelemetry::resource::v1::Resource;
     use otel_arrow_dfe_pdata::proto::OtlpProtoMessage;
 
-    fn views() -> PlannerViews {
-        super::super::planner_views::parse(include_str!(
+    fn views() -> CollectorViews {
+        super::super::views_file::parse(include_str!(
             "../../tests/fixtures/collector-views/q01/collector-views.json"
         ))
         .expect("q01 loads")

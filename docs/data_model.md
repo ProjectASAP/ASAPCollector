@@ -342,28 +342,28 @@ lookup key, never re-derived from `metric`/`labels`.
 
 The control plane describes the views of an installed ASAPPlanner plan that
 it assigns to the collector in `collector-views.json` (loaded and checked by
-`otap::planner_views`). The `collector_views` processor builds the views'
+`otap::views_file`). The `collector_views` processor builds the views'
 states on ASAPPlanner's executor (`otap::view_executor`), and `raw_forward`
 drops the metrics only views read. A view's state uses the received samples'
 OTAP structure, not the `sketch.*` carrier above:
 
 | Tier | Raw sample | Collector view state |
 |---|---|---|
-| Schema (Metric) | name, type, unit, description | name `<metric>.asap_view.<node_id>`, type Summary, the source metric's unit and description, `Metric.metadata`: `asap.plan_id` (string), `asap.node_id` (int), `asap.view_state_key` (the planner's `ViewStateKey`, JSON), `asap.producer_epoch` (the collector instance, a random u64 as decimal text) |
+| Schema (Metric) | name, type, unit, description | name `<metric>.asap_view.<node_id>`, type Summary, the source metric's unit and description, `Metric.metadata`: `asap.plan_id` (string), `asap.node_id` (int), `asap.view_state_key` (the planner's `ViewStateKey`, JSON), `asap.collector_instance_id` (the collector instance, a random u64 as decimal text) |
 | Dictionary | Resource, Scope and point attributes | the same, as received (no `sketch.*` Resource attributes, no `sketch.series_id`) |
-| Record | `time_unix_nano` + value | Summary point: window `(start_time_unix_nano, time_unix_nano]`, `count`, point attribute `sketch.envelope`: the state's ASAPv1 bytes behind its sequence frame (below) |
+| Record | `time_unix_nano` + value | Summary point: window `(start_time_unix_nano, time_unix_nano]`, `count`, point attribute `asap.state`: the state's ASAPv1 bytes behind its sequence frame (below) |
 
-The state sequence of one (view, series, window) is the records one collector instance (its producer
-epoch) sends for one (view, series, window): a full with sequence 0, then
+The state sequence of one (view, series, window) is the records one collector instance (its collector
+instance id) sends for one (view, series, window): a full with sequence 0, then
 deltas `n ≥ 1` on base `n − 1`, each the state of the samples folded since
 the previous record (an open-window emission with the processor's
-`open_window_emit_interval_ms`, the close, a correction). ASAPQuery-backend
+`open_window_emit_interval_ms`, the close, a late state). ASAPQuery-backend
 merges a delta only onto its exact base and drops duplicates by
-`(epoch, sequence)`; its `docs/design/collector-sketch-ingest.md` (section 8)
+`(collector instance id, sequence)`; its `docs/design/collector-sketch-ingest.md` (section 8)
 defines the receiver rules.
 
 The sequence and kind travel in a binary sequence frame in front of the
-state's ASAPv1 bytes in `sketch.envelope` (`asap_collector_contract::StateSequence::frame`):
+state's ASAPv1 bytes in `asap.state` (`asap_collector_contract::StateSequence::frame`):
 
 ```text
 [ 0xA1 | flags:u8 (bit 0: delta) | sequence:uleb128
@@ -372,9 +372,9 @@ state's ASAPv1 bytes in `sketch.envelope` (`asap_collector_contract::StateSequen
 
 `0xA1` is the frame's marker (`0xA`) and version (1). A full adds 3 bytes
 (`A1 00 00`), a delta below sequence 128 adds 4. A reader refuses a bare
-ASAPv1 state under a metric with `asap.producer_epoch` (a collector from
+ASAPv1 state under a metric with `asap.collector_instance_id` (a collector from
 before the frame), another frame version, unknown flags, and a kind that
-disagrees with its sequence and base. The epoch stays metric metadata: it is
+disagrees with its sequence and base. The collector instance id stays metric metadata: it is
 the same for every point of the metric, so it is sent once per metric
 instead of once per state.
 
@@ -386,8 +386,8 @@ state (`otlp-body.pb`).
 
 ### How the collector builds view states (`otap::view_executor`)
 
-- **Run groups.** Views of one source metric, tumbling width, retention and
-  value domain form a run group. Each open window `(end - width, end]` of a
+- **Refresh groups.** Views of one source metric, tumbling width, retention and
+  value domain form a refresh group. Each open window `(end - width, end]` of a
   group is one ASAPPlanner executor ingestion run over a stream `DataStore`;
   every received batch of points becomes one Arrow batch per `Scan` schema,
   sent to each open run it falls in. The executor re-applies the window
@@ -404,21 +404,21 @@ state (`otlp-body.pb`).
 - **Closing.** Windows close as `asap_sketches` closes them
   (`window::WindowState`): a sample closes every window of its group ending
   before its own window starts, and the idle timer every window ending
-  before the window holding `now - grace`. A closed window's run seals its
+  before the window holding `now - 5 s` (the wait for points still queued upstream). A closed window's run emits its
   states: a sketch as its ASAPv1 bytes, an exact `Sum`/`Count`/`Min`/`Max`
   as `[1][kind]` (`asap_collector_contract::exact_state`) then the
   executor's view-layout record (`StateColumn::view_bytes`).
 - **Late samples.** A sample of a closed window within the views'
   retention (counted back from the group's newest window) goes to a
-  correction run of that window, closed at the next idle tick or drain and
+  late run of that window, closed at the next idle tick or drain and
   encoded like the window's own state; beyond retention it is dropped. A
   value a view's kernel refuses (NaN, ±Inf, a DDSketch magnitude outside its
   range) is rejected. All three are counted per view.
-- **State sequences.** `emit_open` seals every open window's current run without
+- **State sequences.** `emit_open` emits every open window's current run so far without
   closing the window, so a window may be emitted several times (open, at
-  its close, in corrections), each emission holding the samples since the
-  previous one. Per run group, window and series the executor numbers them
-  0, 1, 2, … within its producer epoch: 0 is a full, every later one a delta
+  its close, in late states), each emission holding the samples since the
+  previous one. Per refresh group, window and series the executor numbers them
+  0, 1, 2, … within its collector instance id: 0 is a full, every later one a delta
   on the one before. A DDSketch delta is exactly the new samples' bucket
   counts; a KLL delta is a KLL of the new samples, which merges within the
   sketch's rank error.
@@ -468,7 +468,7 @@ it. The real OTAP metrics mapping implemented by `otap/codec.rs` is:
 | `DICTIONARY` / `LABELS` | Metric name plus attributes of the series' instrumentation Scope `asap.series` (a collector view: the received Resource, Scope and point attributes) |
 | `RECORD` | SummaryDataPoint + SummaryDpAttrs for sketch envelopes; NumberDataPoint for scalar estimates |
 
-For a sketch `RECORD`, `SummaryDpAttrs["sketch.envelope"]` contains the
+For a sketch `RECORD`, `SummaryDpAttrs["asap.state"]` contains the
 canonical sketchlib ASAPv1 bytes. The `b"ASAPv1"` magic number, envelope
 version, kind ID, and length-prefixed metadata and payload make the binary
 self-describing; the surrounding `sketch.*` Resource/Scope attributes provide

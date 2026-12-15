@@ -1,15 +1,10 @@
 {
-  "planner_wire_version": 16,
+  "installable_plan_wire_version": 16,
   "plan_id": "77e3e59b6e684dbb30034135fbb25a44",
   "backend_reads_raw": {
     "data": false
   },
-  "outputs": [
-    1,
-    6,
-    12,
-    16
-  ],
+  "window_close_delay_ms": 6000,
   "dag": {
     "nodes": [
       {

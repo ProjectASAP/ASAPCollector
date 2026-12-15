@@ -2,7 +2,7 @@
 //!
 //! This crate owns the windowing runtime for the Rust **edge** runtime.
 //! A host translates its native event into [`Observation`], hands it to
-//! a [`Precompute`], and translates each emitted [`SketchEnvelope`]
+//! a [`Precompute`], and translates each emitted [`StateEnvelope`]
 //! (an ASAPv1 sketch payload from `asap_sketchlib` plus metadata) back
 //! to its own format; the OTAP processor in `otap` is the bundled host.
 
@@ -29,7 +29,7 @@ pub use config::{
     AggId, AggregationMode, OnOverflow, PrecomputeConfig, PrecomputeConfigSet, SketchParams,
     WindowSpec,
 };
-pub use envelope::{SketchEnvelope, SketchType, ViewIdentity};
+pub use envelope::{SketchType, StateEnvelope, ViewIdentity};
 pub use matchers::{LabelMatcher, MatchOp};
 pub use observation::{
     KeyValue, Observation, ObservationValue, ObservationValueKind, SourceDescriptor,

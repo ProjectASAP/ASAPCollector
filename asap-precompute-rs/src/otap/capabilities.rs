@@ -15,7 +15,7 @@
 //!   window over the sample value.
 //! - `predicate_ops`: `Eq` and `Ne`, the label comparisons a collector
 //!   view's `Scan`/`Filter` predicates may use
-//!   (`planner_views::check_label_predicates` reads this list).
+//!   (`views_file::check_label_predicates` reads this list).
 //! - `operators`: `Scan` of `TimeSeries`, `Filter`, and a per-series
 //!   `SummaryTumblingWindowChain`.
 //! - `placement`: every sample of a series reaches one collector instance.
@@ -49,7 +49,7 @@ pub(crate) fn variant_name<T: Serialize>(value: &T) -> String {
 /// The collector's capabilities.
 pub fn collector_capabilities() -> CollectorCapabilities {
     // A collector view builds a sketch over the sample value only
-    // (`planner_views` refuses a label-input chain).
+    // (`views_file` refuses a label-input chain).
     let supported_summaries = SKETCH_TYPES
         .iter()
         .filter(|spec| spec.input == SummaryInputKind::Value)

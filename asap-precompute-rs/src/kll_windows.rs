@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::config::{AggregationMode, PrecomputeConfig, PrecomputeConfigSet};
-use crate::envelope::{SketchEnvelope, SketchType};
+use crate::envelope::{SketchType, StateEnvelope};
 use crate::matchers::series_attrs;
 use crate::observation::{KeyValue, Observation, ObservationValueKind};
 use crate::precompute::{Precompute, PrecomputeError, Sketch, StatsSnapshot};
@@ -180,7 +180,7 @@ impl KllWindowStore {
     /// Merge one full upstream tumbling pane. Multiple sources may contribute
     /// to the same pane. Overlapping wide sketches and unaligned panes are
     /// rejected because their observations cannot be assigned to one pane.
-    pub fn merge_pane(&mut self, envelope: &SketchEnvelope) -> Result<(), PrecomputeError> {
+    pub fn merge_pane(&mut self, envelope: &StateEnvelope) -> Result<(), PrecomputeError> {
         if envelope.sketch_type != SketchType::KLLSketch || envelope.payload.is_empty() {
             return Err(invalid(
                 "inbound pane must contain a full ASAPv1 KLL sketch",
@@ -248,11 +248,7 @@ impl KllWindowStore {
     /// series. Queries never consume or mutate stored sketches. Bounds must
     /// align to panes, lie within retention, and exclude the open pane.
     /// Missing panes mean no observations, not interpolated samples.
-    pub fn query(
-        &self,
-        start_ms: u64,
-        end_ms: u64,
-    ) -> Result<Vec<SketchEnvelope>, PrecomputeError> {
+    pub fn query(&self, start_ms: u64, end_ms: u64) -> Result<Vec<StateEnvelope>, PrecomputeError> {
         if start_ms >= end_ms
             || !start_ms.is_multiple_of(self.pane_ms)
             || !end_ms.is_multiple_of(self.pane_ms)
@@ -282,7 +278,7 @@ impl KllWindowStore {
         merged
             .into_values()
             .map(|entry| {
-                Ok(SketchEnvelope {
+                Ok(StateEnvelope {
                     schema_version: 1,
                     sketch_type: SketchType::KLLSketch,
                     view: None,
@@ -308,7 +304,7 @@ impl KllWindowStore {
         &self,
         start_ms: u64,
         end_ms: u64,
-    ) -> Result<Vec<SketchEnvelope>, PrecomputeError> {
+    ) -> Result<Vec<StateEnvelope>, PrecomputeError> {
         self.quantile_over_time(start_ms, end_ms, &self.config.quantiles)
     }
 
@@ -320,7 +316,7 @@ impl KllWindowStore {
         start_ms: u64,
         end_ms: u64,
         quantiles: &[f64],
-    ) -> Result<Vec<SketchEnvelope>, PrecomputeError> {
+    ) -> Result<Vec<StateEnvelope>, PrecomputeError> {
         if quantiles
             .iter()
             .any(|q| !q.is_finite() || !(0.0..=1.0).contains(q))
@@ -411,7 +407,7 @@ impl Precompute for KllRollingPrecompute {
         }
         result
     }
-    fn observe_envelope(&self, envelope: &SketchEnvelope) -> Result<(), PrecomputeError> {
+    fn observe_envelope(&self, envelope: &StateEnvelope) -> Result<(), PrecomputeError> {
         let mut state = self.state.lock().expect("rolling KLL lock");
         if state.closed {
             return Err(invalid("instance is closed"));
@@ -433,7 +429,7 @@ impl Precompute for KllRollingPrecompute {
         }
         result
     }
-    fn tick(&self, now_ms: u64) -> Vec<SketchEnvelope> {
+    fn tick(&self, now_ms: u64) -> Vec<StateEnvelope> {
         let mut state = self.state.lock().expect("rolling KLL lock");
         if state.closed {
             return vec![];
@@ -463,7 +459,7 @@ impl Precompute for KllRollingPrecompute {
         state.stats.output_envelopes += results.len() as u64;
         results
     }
-    fn drain(&self) -> Vec<SketchEnvelope> {
+    fn drain(&self) -> Vec<StateEnvelope> {
         // A partial pane cannot represent a complete rolling interval. Stop
         // without inventing a future boundary or repeating the previous result.
         vec![]

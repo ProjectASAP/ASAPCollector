@@ -44,8 +44,8 @@ use crate::answers::{
     ks_distance, sketch_answers, topk_of, CardinalityClassifier, CardinalityRules, DriftRules,
     DriftTracker, Event, NoveltyTracker,
 };
-use crate::envelope::SketchEnvelope;
 use crate::envelope::SketchType;
+use crate::envelope::StateEnvelope;
 use crate::observation::{KeyValue, Observation};
 use crate::precompute::{PrecomputeError, QuantileSketch};
 use crate::sketches::{decode_snapshot, KLLWrapper};
@@ -104,7 +104,7 @@ pub(super) fn default_range_windows() -> usize {
 /// The last `windows` windows of every series, for answers over a sliding range.
 pub(super) struct RecentWindows {
     windows: usize,
-    recent: HashMap<String, VecDeque<SketchEnvelope>>,
+    recent: HashMap<String, VecDeque<StateEnvelope>>,
 }
 
 impl RecentWindows {
@@ -117,7 +117,7 @@ impl RecentWindows {
 
     /// Adds a window of its series; returns the series' last windows, oldest
     /// first, ending with `env`.
-    pub(super) fn push(&mut self, env: SketchEnvelope) -> &VecDeque<SketchEnvelope> {
+    pub(super) fn push(&mut self, env: StateEnvelope) -> &VecDeque<StateEnvelope> {
         let recent = self.recent.entry(series_key(&env)).or_default();
         recent.push_back(env);
         while recent.len() > self.windows {
@@ -131,16 +131,16 @@ impl RecentWindows {
 /// series, from the oldest window's start, with the points added up and the
 /// payload from `merge`.
 pub(super) fn merged_range(
-    windows: &VecDeque<SketchEnvelope>,
-    merge: impl FnOnce(&VecDeque<SketchEnvelope>) -> Result<Vec<u8>, PrecomputeError>,
-) -> Result<SketchEnvelope, PrecomputeError> {
+    windows: &VecDeque<StateEnvelope>,
+    merge: impl FnOnce(&VecDeque<StateEnvelope>) -> Result<Vec<u8>, PrecomputeError>,
+) -> Result<StateEnvelope, PrecomputeError> {
     let (Some(first), Some(last)) = (windows.front(), windows.back()) else {
         return Err(PrecomputeError::Other("no window to merge".into()));
     };
     if windows.len() == 1 {
         return Ok(last.clone());
     }
-    Ok(SketchEnvelope {
+    Ok(StateEnvelope {
         window_start_ms: first.window_start_ms,
         count: windows.iter().map(|w| w.count).sum(),
         payload: merge(windows)?,
@@ -149,7 +149,7 @@ pub(super) fn merged_range(
 }
 
 /// Merges sketch windows of one series into one snapshot.
-fn merge_sketches(windows: &VecDeque<SketchEnvelope>) -> Result<Vec<u8>, PrecomputeError> {
+fn merge_sketches(windows: &VecDeque<StateEnvelope>) -> Result<Vec<u8>, PrecomputeError> {
     let mut iter = windows.iter();
     let first = iter
         .next()
@@ -170,7 +170,7 @@ pub(super) fn now_ms() -> u64 {
 
 /// Adds `asap.answer.delay` (seconds from a window's end to its answers) once
 /// per window and method: the end-to-end latency of each answer path.
-fn with_delay(envs: &[SketchEnvelope], now_ms: u64) -> Vec<SketchEnvelope> {
+fn with_delay(envs: &[StateEnvelope], now_ms: u64) -> Vec<StateEnvelope> {
     let mut out = envs.to_vec();
     let mut seen = std::collections::BTreeSet::new();
     for e in envs {
@@ -181,7 +181,7 @@ fn with_delay(envs: &[SketchEnvelope], now_ms: u64) -> Vec<SketchEnvelope> {
             .map(|kv| kv.value.clone());
         if let Some(method) = method {
             if seen.insert((e.window_end_ms, method.clone())) {
-                out.push(SketchEnvelope {
+                out.push(StateEnvelope {
                     labels: vec![KeyValue::new("method", method)],
                     metric_name: "asap.answer.delay".into(),
                     window_start_ms: e.window_start_ms,
@@ -207,13 +207,13 @@ pub(super) fn stage_timing(
     stage: &str,
     received_ms: u64,
     emitted_ms: u64,
-) -> Vec<SketchEnvelope> {
+) -> Vec<StateEnvelope> {
     [
         ("asap.stage.received", received_ms),
         ("asap.stage.emitted", emitted_ms),
     ]
     .into_iter()
-    .map(|(metric, at)| SketchEnvelope {
+    .map(|(metric, at)| StateEnvelope {
         labels: vec![
             KeyValue::new("method", method),
             KeyValue::new("stage", stage),
@@ -229,11 +229,11 @@ pub(super) fn stage_timing(
 
 /// Stage timings an upstream stage (the merge) sent along with its windows,
 /// for a detector to pass on to the answer backend.
-pub(super) fn upstream_timing(observations: &[Observation]) -> Vec<SketchEnvelope> {
+pub(super) fn upstream_timing(observations: &[Observation]) -> Vec<StateEnvelope> {
     observations
         .iter()
         .filter(|o| o.metric.starts_with("asap.stage.") && o.value.envelope.is_none())
-        .map(|o| SketchEnvelope {
+        .map(|o| StateEnvelope {
             labels: o.labels.clone(),
             metric_name: o.metric.clone(),
             window_start_ms: o.timestamp_ms,
@@ -246,7 +246,7 @@ pub(super) fn upstream_timing(observations: &[Observation]) -> Vec<SketchEnvelop
 
 /// Sends gauges as they are, without `asap.answer.delay`.
 pub(super) async fn send_gauges(
-    envs: &[SketchEnvelope],
+    envs: &[StateEnvelope],
     effects: &mut local::EffectHandler<OtapPdata>,
 ) -> Result<(), Error> {
     if envs.is_empty() {
@@ -265,7 +265,7 @@ pub(super) fn detector_timing(
     windows: &std::collections::BTreeSet<(u64, u64)>,
     method: &str,
     received_ms: u64,
-) -> Vec<SketchEnvelope> {
+) -> Vec<StateEnvelope> {
     let now = now_ms();
     windows
         .iter()
@@ -275,7 +275,7 @@ pub(super) fn detector_timing(
 
 /// Plain OTLP gauges with every label on the data point, so backends such
 /// as Prometheus keep them as series labels.
-pub(super) fn gauges_pdata(envs: &[SketchEnvelope]) -> Result<OtapPdata, String> {
+pub(super) fn gauges_pdata(envs: &[StateEnvelope]) -> Result<OtapPdata, String> {
     let mut by_metric: BTreeMap<&str, Vec<NumberDataPoint>> = BTreeMap::new();
     for e in envs {
         let attributes: Vec<OtlpKeyValue> = e
@@ -319,7 +319,7 @@ pub(super) fn gauges_pdata(envs: &[SketchEnvelope]) -> Result<OtapPdata, String>
 /// labelled `method`, `kind`, the event's attributes and `message` (one
 /// readable sentence), so the metrics store that holds the answers holds the
 /// events too.
-pub(super) fn event_gauges(events: &[Event]) -> Vec<SketchEnvelope> {
+pub(super) fn event_gauges(events: &[Event]) -> Vec<StateEnvelope> {
     events
         .iter()
         .map(|e| {
@@ -329,7 +329,7 @@ pub(super) fn event_gauges(events: &[Event]) -> Vec<SketchEnvelope> {
                 KeyValue::new("message", e.body.clone()),
             ];
             labels.extend(e.attributes.iter().cloned());
-            SketchEnvelope {
+            StateEnvelope {
                 labels,
                 metric_name: "asap.event".into(),
                 window_start_ms: e.window_end_ms,
@@ -342,7 +342,7 @@ pub(super) fn event_gauges(events: &[Event]) -> Vec<SketchEnvelope> {
 }
 
 pub(super) async fn emit(
-    envs: &[SketchEnvelope],
+    envs: &[StateEnvelope],
     events: &[Event],
     effects: &mut local::EffectHandler<OtapPdata>,
 ) -> Result<(), Error> {
@@ -383,7 +383,7 @@ struct SketchDetector {
     baselines: HashMap<String, VecDeque<KLLWrapper>>,
 }
 
-pub(super) fn series_key(env: &SketchEnvelope) -> String {
+pub(super) fn series_key(env: &StateEnvelope) -> String {
     format!("{}|{:?}", env.metric_name, env.labels)
 }
 
@@ -396,7 +396,7 @@ fn grid(a: &dyn QuantileSketch, b: &dyn QuantileSketch) -> Vec<f64> {
 
 impl SketchDetector {
     /// KS distance of this KLL window from the merge of the previous ones.
-    fn drift(&mut self, env: &SketchEnvelope) -> (Vec<SketchEnvelope>, Option<Event>) {
+    fn drift(&mut self, env: &StateEnvelope) -> (Vec<StateEnvelope>, Option<Event>) {
         let Ok(current) = KLLWrapper::from_snapshot(&env.payload) else {
             return (Vec::new(), None);
         };
@@ -429,7 +429,7 @@ impl SketchDetector {
 }
 
 /// The `bound="estimate"` value of `metric` among `answers`.
-fn estimate_of(answers: &[SketchEnvelope], metric: &str) -> Option<f64> {
+fn estimate_of(answers: &[StateEnvelope], metric: &str) -> Option<f64> {
     answers
         .iter()
         .find(|e| {

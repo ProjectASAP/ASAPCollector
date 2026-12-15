@@ -1,27 +1,27 @@
 //! `urn:asap:processor:collector_views`: builds the states of an installed
 //! plan's collector views on ASAPPlanner's executor
 //! ([`super::view_executor`]) and sends them as OTLP metrics, each a Summary
-//! point with the framed state in `sketch.envelope`, the series' Resource,
+//! point with the framed state in `asap.state`, the series' Resource,
 //! Scope and attributes, and the view identity as metric metadata
 //! ([`super::codec`]).
 //!
 //! It loads the control plane's `collector-views.json`
-//! ([`super::planner_views::load`]); a file the collector cannot execute
+//! ([`super::views_file::load`]); a file the collector cannot execute
 //! fails start-up. Each received message is acknowledged and its points of
 //! the views' metrics are built; other points are ignored. A window closes
 //! when a later sample of its metric passes it, or on the idle timer once the
-//! wall clock is the processor's idle-close grace past its end, as
+//! wall clock is the processor's queued-points wait past its end, as
 //! `asap_sketches` closes its tumbling windows; shutdown closes every open
 //! window. A late sample of a window still within the view's retention goes
-//! into a correction state of that window, sent at the next timer tick (or
+//! into a late state of that window, sent at the next timer tick (or
 //! shutdown) as the window's own state is; ASAPQuery-backend merges it into
 //! the committed window.
 //!
 //! Every state carries its place in its state sequence ([`asap_collector_contract::StateSequence`]):
-//! the processor's producer epoch, drawn at start, as the metric's
-//! `asap.producer_epoch` metadata, and the record's sequence number in the
-//! sequence frame in front of its `sketch.envelope` bytes. A restarted collector has
-//! a new epoch, so its state sequences start again with a full.
+//! the processor's collector instance id, drawn at start, as the metric's
+//! `asap.collector_instance_id` metadata, and the record's sequence number in the
+//! sequence frame in front of its `asap.state` bytes. A restarted collector has
+//! a new instance id, so its state sequences start again with a full.
 //!
 //! Per-view counters: [`ViewMetrics`].
 //!
@@ -29,7 +29,7 @@
 //! collector_views:
 //!   type: urn:asap:processor:collector_views
 //!   config:
-//!     planner_views: /etc/asap/collector-views.json
+//!     collector_views: /etc/asap/collector-views.json
 //!     # optional; absent: windows are emitted at their close only
 //!     open_window_emit_interval_ms: 1000
 //! ```
@@ -59,9 +59,9 @@ use otel_arrow_dfe_telemetry_macros::{attribute_set, metric_set};
 use serde::Deserialize;
 
 use super::codec::{decode_each_scalar, encode_envelopes_to_pdata};
-use super::planner_views::load;
 use super::processor::{tumbling_idle_close_now_ms, MAX_TUMBLING_TIMER_PERIOD};
-use super::view_executor::{Closed, ViewCounts, ViewExecutor};
+use super::view_executor::{Emitted, ViewExecutor, ViewSampleCounts};
+use super::views_file::load;
 
 /// Registered URN.
 pub const COLLECTOR_VIEWS_URN: &str = "urn:asap:processor:collector_views";
@@ -71,7 +71,7 @@ pub const COLLECTOR_VIEWS_URN: &str = "urn:asap:processor:collector_views";
 #[serde(deny_unknown_fields)]
 pub struct CollectorViewsConfig {
     /// The control plane's `collector-views.json`.
-    pub planner_views: PathBuf,
+    pub collector_views: PathBuf,
     /// Also emit every open window's new samples this often (ms), as deltas
     /// after its first emission, so ASAPQuery-backend answers open windows
     /// with fresh partial states. Absent: a window is emitted at its close.
@@ -86,12 +86,13 @@ pub struct CollectorViewsConfig {
     pub promote_resource_attributes: Vec<String>,
 }
 
-/// The view a metric set counts for: its output metric, e.g.
-/// `data.asap_view.1`.
+/// The view a metric set counts for: its node id in the installed plan
+/// (`asap.node_id`), as decimal text, e.g. `1`.
 #[attribute_set(item, registration)]
 #[derive(Debug, Clone)]
 struct ViewAttributes {
-    view: String,
+    #[attribute_key = "node_id"]
+    node_id: String,
 }
 
 /// What the processor did with one view's samples and states.
@@ -102,30 +103,30 @@ struct ViewAttributes {
 #[derive(Debug, Default, Clone)]
 struct ViewMetrics {
     /// Samples taken into the view's open windows, or, late, into a
-    /// correction of their window.
+    /// late state of their window.
     #[metric(name = "samples.folded", unit = "{sample}")]
     samples_folded: Counter<u64>,
     /// Late samples dropped because their window is beyond the view's
     /// retention.
     #[metric(name = "samples.beyond_retention", unit = "{sample}")]
     samples_beyond_retention: Counter<u64>,
-    /// Samples dropped because a sketch of the view's run group refuses the
+    /// Samples dropped because a sketch of the view's refresh group refuses the
     /// value (NaN, ±Inf, a DDSketch magnitude outside its range).
     #[metric(name = "samples.rejected", unit = "{sample}")]
     samples_rejected: Counter<u64>,
     /// Window states sent downstream at their window's close.
     #[metric(name = "states.emitted", unit = "{state}")]
     states_emitted: Counter<u64>,
-    /// Correction states (a closed window's late samples) sent downstream.
-    #[metric(name = "states.correction", unit = "{state}")]
-    states_correction: Counter<u64>,
+    /// Late states (a closed window's late samples) sent downstream.
+    #[metric(name = "states.late", unit = "{state}")]
+    states_late: Counter<u64>,
     /// States sent as deltas (number ≥ 1 in their state sequence): open-window
-    /// emissions after the first, closes after one, and corrections.
+    /// emissions after the first, closes after one, and late states.
     #[metric(name = "states.delta", unit = "{state}")]
     states_delta: Counter<u64>,
 }
 
-struct CollectorViews {
+struct CollectorViewsProcessor {
     executor: ViewExecutor,
     timer_period: Duration,
     timer_started: bool,
@@ -137,26 +138,26 @@ struct CollectorViews {
     /// and the executor's counts as last reported.
     node_ids: Vec<u64>,
     metrics: Vec<MetricSet<ViewMetrics>>,
-    reported: Vec<ViewCounts>,
+    reported: Vec<ViewSampleCounts>,
 }
 
-impl CollectorViews {
-    /// Sends the closed windows' and corrections' states downstream as one
+impl CollectorViewsProcessor {
+    /// Sends the closed windows' states and the late states downstream as one
     /// message. A lost window, or states that do not encode, are logged and
     /// dropped, as `asap_sketches` drops a window it cannot encode.
     async fn emit(
         &mut self,
-        closed: Closed,
+        emitted: Emitted,
         effects: &mut local::EffectHandler<OtapPdata>,
     ) -> Result<(), Error> {
-        for failure in &closed.failures {
+        for failure in &emitted.failures {
             effects
                 .info(&format!("collector_views: dropping window: {failure}"))
                 .await;
         }
-        let windows = closed.states.len();
-        let mut states = closed.states;
-        states.extend(closed.corrections);
+        let windows = emitted.states.len();
+        let mut states = emitted.states;
+        states.extend(emitted.late_states);
         if states.is_empty() {
             return Ok(());
         }
@@ -169,7 +170,7 @@ impl CollectorViews {
                         if n < windows {
                             self.metrics[i].states_emitted.inc();
                         } else {
-                            self.metrics[i].states_correction.inc();
+                            self.metrics[i].states_late.inc();
                         }
                         if state.state_sequence.is_some_and(|l| l.sequence > 0) {
                             self.metrics[i].states_delta.inc();
@@ -188,7 +189,7 @@ impl CollectorViews {
 }
 
 #[async_trait(?Send)]
-impl local::Processor<OtapPdata> for CollectorViews {
+impl local::Processor<OtapPdata> for CollectorViewsProcessor {
     async fn process(
         &mut self,
         msg: Message<OtapPdata>,
@@ -211,12 +212,12 @@ impl local::Processor<OtapPdata> for CollectorViews {
                         .info(&format!("collector_views: dropping input: {error}"))
                         .await;
                 }
-                let closed = self.executor.flush();
-                self.emit(closed, effects).await
+                let emitted = self.executor.flush();
+                self.emit(emitted, effects).await
             }
             Message::Control(NodeControlMsg::TimerTick { .. }) => {
-                let closed = self.executor.close_idle(tumbling_idle_close_now_ms());
-                self.emit(closed, effects).await?;
+                let emitted = self.executor.close_idle(tumbling_idle_close_now_ms());
+                self.emit(emitted, effects).await?;
                 match self.open_window_emit_interval {
                     Some(interval) if self.open_windows_emitted_at.elapsed() >= interval => {
                         self.open_windows_emitted_at = std::time::Instant::now();
@@ -227,8 +228,8 @@ impl local::Processor<OtapPdata> for CollectorViews {
                 }
             }
             Message::Control(NodeControlMsg::Shutdown { .. }) => {
-                let closed = self.executor.drain();
-                self.emit(closed, effects).await
+                let emitted = self.executor.drain();
+                self.emit(emitted, effects).await
             }
             Message::Control(NodeControlMsg::CollectTelemetry {
                 mut metrics_reporter,
@@ -257,10 +258,10 @@ impl local::Processor<OtapPdata> for CollectorViews {
 fn create(
     pipeline_ctx: &PipelineContext,
     node_config: &NodeUserConfig,
-) -> Result<CollectorViews, String> {
+) -> Result<CollectorViewsProcessor, String> {
     let config: CollectorViewsConfig =
         serde_json::from_value(node_config.config.clone()).map_err(|e| e.to_string())?;
-    let views = load(&config.planner_views).map_err(|e| e.to_string())?;
+    let views = load(&config.collector_views).map_err(|e| e.to_string())?;
     let narrowest = views
         .views
         .iter()
@@ -268,7 +269,7 @@ fn create(
         .min()
         .unwrap_or(MAX_TUMBLING_TIMER_PERIOD);
     let executor = ViewExecutor::new(&views)
-        .map_err(|e| format!("planner_views: {e}"))?
+        .map_err(|e| format!("collector_views: {e}"))?
         .promote_resource_attributes(config.promote_resource_attributes.clone());
     let metrics = views
         .views
@@ -277,7 +278,7 @@ fn create(
             ViewMetrics::register(
                 pipeline_ctx,
                 &ViewAttributes {
-                    view: view.output_metric_name.clone(),
+                    node_id: view.identity.node_id.to_string(),
                 },
             )
         })
@@ -288,7 +289,7 @@ fn create(
     let open_window_emit_interval = config
         .open_window_emit_interval_ms
         .map(Duration::from_millis);
-    Ok(CollectorViews {
+    Ok(CollectorViewsProcessor {
         executor,
         timer_period: open_window_emit_interval
             .map_or(narrowest, |interval| narrowest.min(interval))
@@ -298,7 +299,7 @@ fn create(
         open_windows_emitted_at: std::time::Instant::now(),
         node_ids: views.views.iter().map(|v| v.identity.node_id).collect(),
         metrics,
-        reported: vec![ViewCounts::default(); views.views.len()],
+        reported: vec![ViewSampleCounts::default(); views.views.len()],
     })
 }
 
@@ -382,7 +383,7 @@ pub(crate) mod tests {
         )
     }
 
-    /// The counters of metric set `set` in `registry`, by the set's `view`
+    /// The counters of metric set `set` in `registry`, by the set's `node_id`
     /// attribute (empty without one) and counter name.
     pub(crate) fn counters(
         registry: &TelemetryRegistryHandle,
@@ -394,13 +395,13 @@ pub(crate) mod tests {
                 if desc.name != set {
                     return;
                 }
-                let view = attributes
+                let node_id = attributes
                     .iter()
-                    .find(|(key, _)| *key == "view")
+                    .find(|(key, _)| *key == "node_id")
                     .map_or("", |(_, value)| value);
                 for (field, value) in values {
                     if let MetricValue::U64(value) = value {
-                        *out.entry((view.to_string(), field.name.to_string()))
+                        *out.entry((node_id.to_string(), field.name.to_string()))
                             .or_default() += value;
                     }
                 }
@@ -414,9 +415,9 @@ pub(crate) mod tests {
     /// the next window, which closes it (three states), a late sample of it
     /// (within q01's 60 s retention) and one of the window ending 70 s
     /// before T (beyond it). The timer tick closes the next window and the
-    /// late sample's correction (one message, two states). The counters
+    /// late sample's late state (one message, two states). The counters
     /// report 8 folded, 1 beyond retention, 1 rejected, 4 window states and
-    /// 1 correction for q01's view.
+    /// 1 late state for q01's view.
     #[test]
     fn reports_per_view_counters() {
         let runtime = TestRuntime::new();
@@ -429,7 +430,7 @@ pub(crate) mod tests {
             0,
         );
         let mut node_config = NodeUserConfig::new_processor_config(COLLECTOR_VIEWS_URN);
-        node_config.config = serde_json::json!({ "planner_views": FIXTURE });
+        node_config.config = serde_json::json!({ "collector_views": FIXTURE });
         let processor = create(&pipeline_ctx, &node_config).expect("q01 loads");
         let processor = ProcessorWrapper::local(
             processor,
@@ -457,7 +458,7 @@ pub(crate) mod tests {
                 ctx.process(Message::Control(NodeControlMsg::TimerTick {}))
                     .await
                     .unwrap();
-                assert_eq!(ctx.drain_pdata().await.len(), 1, "window and correction");
+                assert_eq!(ctx.drain_pdata().await.len(), 1, "window and late state");
                 ctx.process(Message::Control(NodeControlMsg::CollectTelemetry {
                     metrics_reporter: reporter,
                 }))
@@ -468,17 +469,17 @@ pub(crate) mod tests {
             .validate(|_| async {
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await
             });
-        let view = "data.asap_view.1".to_string();
+        let node_id = "1".to_string();
         let expected: BTreeMap<_, _> = [
             ("samples.folded", 8),
             ("samples.beyond_retention", 1),
             ("samples.rejected", 1),
             ("states.emitted", 4),
-            ("states.correction", 1),
+            ("states.late", 1),
             ("states.delta", 1),
         ]
         .into_iter()
-        .map(|(name, value)| ((view.clone(), name.to_string()), value))
+        .map(|(name, value)| ((node_id.clone(), name.to_string()), value))
         .collect();
         assert_eq!(counters(&registry, "processor.collector_views"), expected);
     }

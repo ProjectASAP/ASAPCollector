@@ -95,7 +95,7 @@ impl SketchType {
 /// `payload` is the sketch's ASAPv1 envelope bytes and is what
 /// [`crate::precompute::Precompute::observe_envelope`] merges.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct SketchEnvelope {
+pub struct StateEnvelope {
     /// Wire schema version. Adapters
     /// reject envelopes whose version exceeds the highest version
     /// they understand.
@@ -103,7 +103,7 @@ pub struct SketchEnvelope {
     /// Identifies which sketch algorithm produced `payload`.
     pub sketch_type: SketchType,
     /// The collector view this is a state of; `None` outside
-    /// `planner_views` (a sketch configured by hand).
+    /// `collector-views.json` (a sketch configured by hand).
     #[serde(default)]
     pub view: Option<Arc<ViewIdentity>>,
     /// Resource-scope attributes captured at observation time (for
@@ -159,7 +159,7 @@ pub struct SketchEnvelope {
     #[serde(default)]
     pub value: f64,
     /// A collector view state's place in its state sequence; `None` outside
-    /// `planner_views`.
+    /// `collector-views.json`.
     #[serde(default)]
     pub state_sequence: Option<StateSequence>,
 }
@@ -170,7 +170,7 @@ mod tests {
 
     #[test]
     fn sketch_envelope_serde_round_trip() {
-        let env = SketchEnvelope {
+        let env = StateEnvelope {
             schema_version: 1,
             sketch_type: SketchType::DDSketch,
             view: Some(Arc::new(ViewIdentity {
@@ -193,12 +193,12 @@ mod tests {
             aggregation_temporality: 1,
             value: 88.0,
             state_sequence: Some(StateSequence {
-                producer_epoch: 9,
+                collector_instance_id: 9,
                 sequence: 2,
             }),
         };
         let json = serde_json::to_string(&env).expect("serialize");
-        let decoded: SketchEnvelope = serde_json::from_str(&json).expect("deserialize");
+        let decoded: StateEnvelope = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(env, decoded);
     }
 }

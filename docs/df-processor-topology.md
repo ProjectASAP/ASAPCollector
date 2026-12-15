@@ -47,7 +47,7 @@ decodes, merges across edges, and estimates.
 flowchart LR
   subgraph EDGE["Edge host"]
     R1["receiver"] -->|"raw"| P1["<b>asap_sketches</b><br/>observe · window<br/>output = sketch bytes"]
-    P1 -->|"sketch.envelope Binary<br/>ASAPv1 full state<br/>serialize once"| E1["OTAP exporter / gRPC"]
+    P1 -->|"asap.state Binary<br/>ASAPv1 full state<br/>serialize once"| E1["OTAP exporter / gRPC"]
   end
   subgraph CENTRAL["Central host"]
     R2["OTAP receiver"] -->|"Arrow envelope col"| P2["<b>asap_sketches</b><br/>input = envelope<br/>merge · window · estimate"]
@@ -70,8 +70,8 @@ vs. estimate out) — deployed once (terminal) or twice (edge + central).
 | Case | Topology | Config | Compute in node | What crosses the boundary |
 |---|---|---|---|---|
 | **1** — insert → merge → estimate, ship results | A | `transmit_sketch=false`, `quantiles=[…]` | insert **+ merge inbound** + estimate | typed OTAP datapoints (gauges) |
-| **2** — insert only, ship the sketch | B (edge) | `transmit_sketch=true` | insert + window | `sketch.envelope` Binary — **ASAPv1 full state** |
-| **3** — insert, then central merge | B (edge **+** central) | `transmit_sketch=true` (edge), `false` (central) | insert (edge); merge + estimate (central) | `sketch.envelope` Binary (edge); gauges (central) |
+| **2** — insert only, ship the sketch | B (edge) | `transmit_sketch=true` | insert + window | `asap.state` Binary — **ASAPv1 full state** |
+| **3** — insert, then central merge | B (edge **+** central) | `transmit_sketch=true` (edge), `false` (central) | insert (edge); merge + estimate (central) | `asap.state` Binary (edge); gauges (central) |
 | **4** — insert + estimate, ship via metric types | A | `transmit_sketch=false` | insert + estimate | OTAP Gauge / Sum datapoints |
 
 **Case 1 ⊇ Case 4:** same terminal node; Case 1 also folds *inbound* sketch
@@ -105,7 +105,7 @@ flush():   # serialize_series per closed series
      for p in sketch.estimate(quantiles):         # DDSketch/KLL: 1 gauge per quantile
         emit Gauge{ value=p.value, labels+=p.labels }   # HLL: 1 cardinality gauge
   else:                                           # SKETCH mode (Topology B)
-     emit Envelope{ sketch.envelope=snapshot() }   # ASAPv1 full state
+     emit Envelope{ asap.state=snapshot() }   # ASAPv1 full state
   effect_handler.send_message(batch)              # zero-copy hop downstream
 ```
 
@@ -138,7 +138,7 @@ Every boundary and its true cost:
   the *same* processor in `input=Envelope, output=Estimate` mode.
 - **Stock OTAP nodes** around it — OTLP/OTAP receiver, OTAP/gRPC exporter,
   batch, retry, signal-router. Sketches ride the standard metrics batch in the
-  `sketch.envelope` Binary attribute, untouched by stock nodes.
+  `asap.state` Binary attribute, untouched by stock nodes.
 
 ---
 
