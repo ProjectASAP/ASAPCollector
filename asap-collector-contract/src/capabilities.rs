@@ -20,7 +20,9 @@ pub struct CollectorCapabilities {
     /// [`CAPABILITIES_VERSION`].
     pub capabilities_version: u32,
     /// The planner's executor capabilities, with the collector's sketch
-    /// entries.
+    /// entries. A control plane places views by `supported_summaries`
+    /// only; it does not read the other fields, such as
+    /// `excluded_candidates`.
     pub executor: ExecutorCapabilities,
     /// Comparisons of a label column with a `Utf8` literal, for every
     /// operator that takes a predicate.
