@@ -5,6 +5,7 @@
 
 use asap_types::ir::properties::selection::SelectionBox;
 use asap_types::plan::materialized_view::{MaterializedView, ViewStateKey};
+use asap_types::plan::physical_asap_dag::PhysicalASAPNodeId;
 
 /// A view's `(ViewStateKey, concrete selection)`: two views with equal match
 /// keys hold interchangeable states, in any plan, so a receiver stores a
@@ -22,7 +23,7 @@ use asap_types::plan::materialized_view::{MaterializedView, ViewStateKey};
 /// Equality is structural: the planner's value order counts, so a planner
 /// that writes one value set in two orders (`job=~"a|b"`, `job=~"b|a"`)
 /// makes two match keys.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct ViewMatchKey {
     /// The planner's `ViewStateKey` of the view.
     pub view_state_key: ViewStateKey,
@@ -38,6 +39,13 @@ impl ViewMatchKey {
             view_state_key: view.view_state_key().clone(),
             selection: view.coverage().selection().to_vec(),
         }
+    }
+
+    /// Whether a state that names `view_state_key` and `selection` belongs
+    /// to the view of this match key. The one definition of match key
+    /// equality.
+    pub fn matches(&self, view_state_key: &ViewStateKey, selection: &[SelectionBox]) -> bool {
+        self.view_state_key == *view_state_key && self.selection == selection
     }
 
     /// The texts of `asap.view_state_key` and `asap.view_selection`: each
@@ -60,6 +68,28 @@ impl ViewMatchKey {
                 .map_err(|e| format!("{}: {e}", crate::metadata::VIEW_SELECTION))?,
         })
     }
+}
+
+impl PartialEq for ViewMatchKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.matches(&other.view_state_key, &other.selection)
+    }
+}
+
+/// The first two views, by node id, whose match keys are equal, or `None`
+/// when every match key differs. A receiver could not tell the states of
+/// two such views apart, so a plan that has them is refused.
+pub fn first_shared_match_key(
+    views: &[(ViewMatchKey, PhysicalASAPNodeId)],
+) -> Option<(PhysicalASAPNodeId, PhysicalASAPNodeId)> {
+    let mut by_id: Vec<&(ViewMatchKey, PhysicalASAPNodeId)> = views.iter().collect();
+    by_id.sort_by_key(|&&(_, id)| id);
+    by_id.iter().enumerate().find_map(|(at, (key, id))| {
+        by_id[..at]
+            .iter()
+            .find(|(earlier, _)| earlier == key)
+            .map(|&&(_, earlier)| (earlier, *id))
+    })
 }
 
 #[cfg(test)]
@@ -85,6 +115,22 @@ mod tests {
         let r1 = ViewMatchKey::from_metadata_texts(KEY, &REGION_R0.replace("r0", "r1")).unwrap();
         assert_ne!(r1, key);
         assert_eq!(r1.view_state_key, key.view_state_key);
+    }
+
+    /// Two views of one match key are found, the lower node id first; views
+    /// that differ by their selection are not.
+    #[test]
+    fn first_shared_match_key_names_the_two_views_of_one_key() {
+        let r0 = ViewMatchKey::from_metadata_texts(KEY, REGION_R0).unwrap();
+        let r1 = ViewMatchKey::from_metadata_texts(KEY, &REGION_R0.replace("r0", "r1")).unwrap();
+        assert_eq!(
+            first_shared_match_key(&[(r0.clone(), 1), (r1.clone(), 3)]),
+            None
+        );
+        assert_eq!(
+            first_shared_match_key(&[(r0.clone(), 5), (r1, 3), (r0, 1)]),
+            Some((1, 5))
+        );
     }
 
     /// A text that is not its part's JSON is refused, naming the part.
