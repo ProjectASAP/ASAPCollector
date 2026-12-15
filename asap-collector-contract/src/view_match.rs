@@ -18,6 +18,10 @@ use asap_types::plan::materialized_view::{MaterializedView, ViewStateKey};
 /// Example: `quantile_over_time(0.99, data{job="a"}[1m])` and the same query
 /// over `job="b"` plan two views with one key; their selections are
 /// `[{job in ["a"]}]` and `[{job in ["b"]}]`, so two match keys.
+///
+/// Equality is structural: the planner's value order counts, so a planner
+/// that writes one value set in two orders (`job=~"a|b"`, `job=~"b|a"`)
+/// makes two match keys.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ViewMatchKey {
     /// The planner's `ViewStateKey` of the view.

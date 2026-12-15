@@ -1574,7 +1574,9 @@ fn push_identity_pair(identity: &mut Vec<u8>, key: &[u8], value: &[u8]) {
 
 /// An attribute value's label text by the contract's rule
 /// ([`AttributeValue::label_text`]: `200` for an int 200, `[1, 2]` for
-/// bytes, empty for an array); a string that is not UTF-8 is read lossily.
+/// bytes, empty for an array). A string that is not UTF-8 is read lossily,
+/// while ASAPQuery-backend's OTLP ingest refuses the request; OTLP requires
+/// UTF-8 strings, so a conforming sender never sends one.
 fn label_text<'s, 'v, V: AnyValueView<'v>>(value: &'s V) -> Cow<'s, str> {
     let value = match value.value_type() {
         ValueType::String => return String::from_utf8_lossy(value.as_string().unwrap_or_default()),
@@ -2527,6 +2529,35 @@ mod tests {
         }
     }
 
+    /// A `collector-views.json` of two views with one view state key and two
+    /// selections: q01-label-matchers' DDSketch chain over `data{region="r0",
+    /// service!="s1"}` (node 1) and the same chain over `region="r1"` (node 3),
+    /// as a planner writes two queries that differ only in a label value.
+    fn two_selection_views() -> String {
+        let mut file: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/collector-views/q01-label-matchers/collector-views.json"
+        ))
+        .unwrap();
+        let dag = &mut file["dag"];
+        let r1 = |value: &serde_json::Value| -> serde_json::Value {
+            serde_json::from_str(&value.to_string().replace("\"r0\"", "\"r1\"")).unwrap()
+        };
+        let mut scan = r1(&dag["nodes"][0]);
+        scan["id"] = 2.into();
+        let mut chain = r1(&dag["nodes"][1]);
+        chain["id"] = 3.into();
+        chain["payload"]["ASAP"]["SummaryTumblingWindowChain"]["child"] = 2.into();
+        let mut edge = dag["edges"][0].clone();
+        edge["producer"] = 2.into();
+        edge["consumer"] = 3.into();
+        let nodes = dag["nodes"].as_array_mut().unwrap();
+        nodes.push(scan);
+        nodes.push(chain);
+        dag["edges"].as_array_mut().unwrap().push(edge);
+        dag["roots"] = serde_json::json!([1, 3]);
+        file.to_string()
+    }
+
     /// Two views with one view state key and two selections (`region="r0"`
     /// and `region="r1"`) hold different states: each state's metadata
     /// carries its view's selection next to its key, so a receiver that
@@ -2536,8 +2567,7 @@ mod tests {
     fn views_of_one_key_and_two_selections_carry_distinct_match_keys() {
         use otel_arrow_dfe_pdata::proto::opentelemetry::common::v1::any_value::Value;
         let views =
-            super::super::views_file::parse(&super::super::views_file::two_selection_views())
-                .expect("two views load");
+            super::super::views_file::parse(&two_selection_views()).expect("two views load");
         let [r0, r1] = views.views.as_slice() else {
             panic!("two views");
         };
