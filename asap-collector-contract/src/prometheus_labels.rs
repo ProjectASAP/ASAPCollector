@@ -1,8 +1,9 @@
-//! A series' Prometheus labels from its OTLP attributes, as Prometheus'
-//! OTLP receiver translates them by default. A collector view's label
-//! predicates and series identity use these labels, so the collector
-//! selects and keys the same series as a Prometheus-compatible reader of
-//! the raw samples.
+//! A series' Prometheus labels from its OTLP attributes: the same text as
+//! ASAPQuery-backend's OTLP ingest. A collector view's label predicates and
+//! series identity use these labels, so the collector selects and keys the
+//! same series as the backend does from the raw samples. Name escaping,
+//! `job` and `instance` follow the defaults of Prometheus' OTLP receiver;
+//! no test compares these rules with Prometheus.
 //!
 //! - An attribute's value is label text by [`AttributeValue::label_text`]:
 //!   a string as is, an int, double or bool printed, bytes as their list
@@ -48,7 +49,8 @@ impl<'a> AttributeValue<'a> {
     /// decimal (`-7`); a double as Rust's `f64` `Display` (`1.5`, `2` for
     /// 2.0, `NaN`, `inf`, `-inf`); bytes as their decimal list (`[1, 2]`,
     /// `[]`); anything else empty text. Empty text is no label, but still
-    /// one part of a `;`-joined label.
+    /// one part of a `;`-joined label. A double never prints with an
+    /// exponent: `1e21` is `1000000000000000000000`, `-0.0` is `-0`.
     pub fn label_text(&self) -> Cow<'a, str> {
         match *self {
             AttributeValue::String(text) => Cow::Borrowed(text),
@@ -150,8 +152,8 @@ impl ResourceLabels {
     }
 }
 
-/// An OTLP attribute name as a Prometheus label name, as Prometheus' OTLP
-/// receiver escapes it by default (`otlptranslator.LabelNamer` with UTF-8
+/// An OTLP attribute name as a Prometheus label name, following Prometheus' OTLP
+/// receiver's default escaping (`otlptranslator.LabelNamer` with UTF-8
 /// names off, `label_name_underscore_sanitization: true` and
 /// `label_name_preserve_multiple_underscores: true`): each character other
 /// than an ASCII letter or digit becomes `_`; then a name that starts with

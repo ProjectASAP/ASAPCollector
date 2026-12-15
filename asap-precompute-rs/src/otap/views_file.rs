@@ -577,36 +577,6 @@ fn check_label_predicates(
     Ok(())
 }
 
-/// A `collector-views.json` of two views with one view state key and two
-/// selections: q01-label-matchers' DDSketch chain over `data{region="r0",
-/// service!="s1"}` (node 1) and the same chain over `region="r1"` (node 3),
-/// as a planner writes two queries that differ only in a label value.
-#[cfg(test)]
-pub(crate) fn two_selection_views() -> String {
-    let mut file: serde_json::Value = serde_json::from_str(include_str!(
-        "../../tests/fixtures/collector-views/q01-label-matchers/collector-views.json"
-    ))
-    .unwrap();
-    let dag = &mut file["dag"];
-    let r1 = |value: &serde_json::Value| -> serde_json::Value {
-        serde_json::from_str(&value.to_string().replace("\"r0\"", "\"r1\"")).unwrap()
-    };
-    let mut scan = r1(&dag["nodes"][0]);
-    scan["id"] = 2.into();
-    let mut chain = r1(&dag["nodes"][1]);
-    chain["id"] = 3.into();
-    chain["payload"]["ASAP"]["SummaryTumblingWindowChain"]["child"] = 2.into();
-    let mut edge = dag["edges"][0].clone();
-    edge["producer"] = 2.into();
-    edge["consumer"] = 3.into();
-    let nodes = dag["nodes"].as_array_mut().unwrap();
-    nodes.push(scan);
-    nodes.push(chain);
-    dag["edges"].as_array_mut().unwrap().push(edge);
-    dag["roots"] = serde_json::json!([1, 3]);
-    file.to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
