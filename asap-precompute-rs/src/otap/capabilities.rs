@@ -7,8 +7,12 @@
 //! - `executor`: ASAPPlanner's `DeploymentCapabilities` with its own serde,
 //!   except that each `supported_summaries` entry is the planner's
 //!   `SupportedSummary` wrapped as `{"summary", "input", "parameters"}`. The
-//!   sketches, their input kind and their parameter ranges come from the
-//!   processor's dispatch table ([`SKETCH_TYPES`]). It is read with the
+//!   sketches are those a collector view builds: the rows of the
+//!   processor's dispatch table ([`SKETCH_TYPES`]) over the sample value
+//!   (DDSketch and KLL), with their input kind and parameter ranges. The
+//!   hand-configured `asap_sketches` processor builds more (HLL, Count
+//!   Sketch, Count-Min), but a view of one of those would make the
+//!   collector refuse the whole `collector-views.json`. It is read with the
 //!   planner's semantics in full: `supported_summaries` lists sketches only,
 //!   and every exact accumulator family is supported unless an exclusion
 //!   the fields expand into (`DeploymentCapabilities::exclusions`) rules it
@@ -16,6 +20,10 @@
 //!   and window over the sample value; `counter_semantics` (no reset
 //!   handling, no extrapolation) rules out the order-sensitive `Counter`
 //!   and `IRate` states ([`CollectorCapabilities::exclusion_of`]).
+//! - `exact_accumulators`: the exact accumulators a collector view builds
+//!   (`Sum`, `Count`, `Min`, `Max`), by `asap-types`' `ExactKind` names. A
+//!   control plane places an exact accumulator view on the collector only
+//!   if its kind is listed here.
 //! - `predicate_ops`: the label comparisons the runtime's matchers
 //!   ([`MatchOp`], `PrecomputeConfig::matchers`) evaluate, for every
 //!   operator that takes a predicate. The processor's own config sets no
@@ -36,6 +44,7 @@ use asap_types::ir::operator::{OperatorKind, Reduction, Source};
 use asap_types::ir::scalar::CompareOpKind;
 use asap_types::plan::physical_asap_dag::PhysicalASAPDAGNode;
 use asap_types::stages::PhysicalProperties;
+use asap_types::summary_type::ExactKind;
 use serde::ser::{Error as _, SerializeMap};
 use serde::{Serialize, Serializer};
 
@@ -45,8 +54,10 @@ use crate::matchers::MatchOp;
 /// The version of this format; a reader refuses one it does not know.
 /// Version 2: `executor` is read with the planner's semantics in full, so
 /// the exact accumulator families it does not exclude are built (version 1
-/// built sketches only, with the same JSON).
-pub const CAPABILITIES_VERSION: u32 = 2;
+/// built sketches only, with the same JSON). Version 3: `supported_summaries`
+/// lists only the sketches a collector view builds, and the exact
+/// accumulators built are listed in `exact_accumulators`.
+pub const CAPABILITIES_VERSION: u32 = 3;
 
 /// What `asap-collector --print-capabilities` prints.
 #[derive(Debug, Serialize)]
@@ -59,6 +70,8 @@ pub struct CollectorCapabilities {
     /// Label comparisons with a string literal, for every operator that
     /// takes a predicate.
     pub predicate_ops: Vec<CompareOpKind>,
+    /// The exact accumulators a collector view builds.
+    pub exact_accumulators: Vec<ExactKind>,
     /// The operators the collector runs.
     pub operators: Vec<OperatorCapability>,
     /// How series are partitioned across collector instances.
@@ -218,8 +231,11 @@ fn window_close_delay() -> Duration {
 
 /// The collector's capabilities.
 pub fn collector_capabilities() -> CollectorCapabilities {
+    // A collector view builds a sketch over the sample value only
+    // (`planner_views` refuses a label-input chain).
     let supported_summaries = SKETCH_TYPES
         .iter()
+        .filter(|spec| spec.input == SketchInput::Value)
         .map(|spec| CollectorSummary {
             summary: SupportedSummary {
                 summary_type: spec.algorithm,
@@ -254,6 +270,12 @@ pub fn collector_capabilities() -> CollectorCapabilities {
             .into_iter()
             .map(compare_op)
             .collect(),
+        exact_accumulators: vec![
+            ExactKind::Sum,
+            ExactKind::Count,
+            ExactKind::Min,
+            ExactKind::Max,
+        ],
         operators: vec![
             OperatorCapability {
                 kind: OperatorKind::Scan,
@@ -297,34 +319,35 @@ mod tests {
         assert_eq!(capabilities_json(), golden.trim_end());
     }
 
-    /// Every sketch the processor config accepts is in
-    /// `executor.supported_summaries` exactly once, under its planner name.
+    /// `executor.supported_summaries` lists exactly the sketches a
+    /// collector view builds (DDSketch and KLL, over the sample value), each
+    /// once under its planner name: a control plane that assigns a view of
+    /// any other sketch makes the collector refuse the whole
+    /// `collector-views.json`.
     #[test]
-    fn every_accepted_sketch_appears_once() {
-        use super::super::config::*;
-        let accepted = [
-            (SKETCH_TYPE_DDSKETCH, "DDSketch"),
-            (SKETCH_TYPE_KLL, "KLL"),
-            (SKETCH_TYPE_HLL, "HLL"),
-            (SKETCH_TYPE_COUNTSKETCH, "CountSketch"),
-            (SKETCH_TYPE_COUNTMINSKETCH, "CountMinSketch"),
-            (SKETCH_TYPE_COUNTMINSKETCH_HEAP, "CountMinSketchWithHeap"),
-        ];
+    fn supported_summaries_are_the_sketches_views_build() {
         let json: serde_json::Value = serde_json::from_str(&capabilities_json()).unwrap();
         let entries = json["executor"]["supported_summaries"].as_array().unwrap();
-        assert_eq!(entries.len(), accepted.len());
-        for (sketch_type, planner_name) in accepted {
-            resolve(&PluginConfig {
-                sketch_type: sketch_type.to_string(),
-                ..Default::default()
-            })
-            .expect("the processor accepts it");
-            let n = entries
-                .iter()
-                .filter(|e| e["summary"]["summary_type"] == planner_name)
-                .count();
-            assert_eq!(n, 1, "{planner_name}");
+        let names: Vec<&str> = entries
+            .iter()
+            .map(|e| e["summary"]["summary_type"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["DDSketch", "KLL"]);
+        for entry in entries {
+            assert_eq!(entry["input"], "value");
         }
+    }
+
+    /// `exact_accumulators` names the exact accumulators a collector view
+    /// builds, by `asap-types`' `ExactKind` serde names.
+    #[test]
+    fn exact_accumulators_are_listed_by_their_planner_names() {
+        let json: serde_json::Value = serde_json::from_str(&capabilities_json()).unwrap();
+        assert_eq!(json["capabilities_version"], 3);
+        assert_eq!(
+            json["exact_accumulators"],
+            serde_json::json!(["Sum", "Count", "Min", "Max"])
+        );
     }
 
     /// The KLL `k` bound is the planner's (both are `asap_sketchlib`'s cap).
@@ -355,6 +378,7 @@ mod tests {
             capabilities_version: u32,
             executor: Executor,
             predicate_ops: Vec<CompareOpKind>,
+            exact_accumulators: Vec<asap_types::summary_type::ExactKind>,
             operators: Vec<Operator>,
             placement: PlacementIn,
             window_close_delay_ms: u64,
@@ -419,10 +443,8 @@ mod tests {
 
         let loaded: Capabilities = serde_json::from_str(&capabilities_json()).unwrap();
         assert_eq!(loaded.capabilities_version, CAPABILITIES_VERSION);
-        assert_eq!(
-            loaded.executor.supported_summaries.len(),
-            SKETCH_TYPES.len()
-        );
+        assert_eq!(loaded.executor.supported_summaries.len(), 2);
+        assert_eq!(loaded.exact_accumulators.len(), 4);
         assert!(matches!(loaded.placement.partitioned_by, Partition::Series));
         assert_eq!(loaded.window_close_delay_ms, 6000);
     }
@@ -435,7 +457,6 @@ mod tests {
     fn exact_accumulators_are_in_the_printed_capabilities() {
         use asap_types::summary_type::{ExactKind, SummaryFamily};
         let json: serde_json::Value = serde_json::from_str(&capabilities_json()).unwrap();
-        assert_eq!(json["capabilities_version"], 2);
         let mut executor = json["executor"].clone();
         executor["supported_summaries"] = serde_json::Value::Null;
         let parsed: DeploymentCapabilities = serde_json::from_value(executor).unwrap();
@@ -512,10 +533,7 @@ mod tests {
             parsed,
             collector_capabilities().executor.deployment_capabilities()
         );
-        assert_eq!(
-            parsed.supported_summaries.unwrap().len(),
-            SKETCH_TYPES.len()
-        );
+        assert_eq!(parsed.supported_summaries.unwrap().len(), 2);
         assert!(!parsed.raw_data_retained);
     }
 }

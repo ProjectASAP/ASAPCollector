@@ -1,5 +1,5 @@
 {
-  "capabilities_version": 2,
+  "capabilities_version": 3,
   "executor": {
     "supported_summaries": [
       {
@@ -27,67 +27,6 @@
             "le": 26602
           }
         }
-      },
-      {
-        "summary": {
-          "summary_type": "HLL",
-          "readouts": []
-        },
-        "input": "label",
-        "parameters": {
-          "precision": {
-            "ge": 14,
-            "le": 14
-          }
-        }
-      },
-      {
-        "summary": {
-          "summary_type": "CountSketch",
-          "readouts": []
-        },
-        "input": "label",
-        "parameters": {
-          "width": {
-            "ge": 1
-          },
-          "depth": {
-            "ge": 1
-          }
-        }
-      },
-      {
-        "summary": {
-          "summary_type": "CountMinSketch",
-          "readouts": []
-        },
-        "input": "label",
-        "parameters": {
-          "width": {
-            "ge": 1
-          },
-          "depth": {
-            "ge": 1
-          }
-        }
-      },
-      {
-        "summary": {
-          "summary_type": "CountMinSketchWithHeap",
-          "readouts": []
-        },
-        "input": "label",
-        "parameters": {
-          "width": {
-            "ge": 1
-          },
-          "depth": {
-            "ge": 1
-          },
-          "heap_size": {
-            "ge": 1
-          }
-        }
       }
     ],
     "counter_semantics": {
@@ -102,6 +41,12 @@
   "predicate_ops": [
     "Eq",
     "Ne"
+  ],
+  "exact_accumulators": [
+    "Sum",
+    "Count",
+    "Min",
+    "Max"
   ],
   "operators": [
     {

@@ -48,7 +48,10 @@ pub enum SketchType {
     CountMinSketch,
     /// Count-Min Sketch plus a top-k heavy-hitter heap (ASAPv1 kind `0x03 0x00`).
     CountMinSketchWithHeap,
-    /// Not a sketch: an exact baseline window ([`crate::answers::ExactWindow`]).
+    /// Not a sketch: an exact window, either an exact baseline window
+    /// ([`crate::answers::ExactWindow`]) or, with `view` set, a collector
+    /// view's exact accumulator state (`[format version][kind]` then the
+    /// executor's view layout, see `otap::view_executor`).
     Exact,
 }
 

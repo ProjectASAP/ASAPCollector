@@ -14,14 +14,21 @@
 //! metric reaches every view reading it. The executor re-applies the window
 //! bounds and the views' label predicates.
 //!
-//! Series: each `(resource attributes, point attributes)` of a metric is
-//! interned to a dense id on its first point, and its attributes and scope
-//! kept for the output until every window holding it has closed; the id is
-//! then reused. The `$promql_series_identity` column carries the id as
+//! Series: a metric's series is its Prometheus label set, the labels
+//! ASAPQuery-backend gives the same points on its raw path
+//! ([`crate::prometheus_labels::series_labels`]: `service.name` is `job`,
+//! `http.method` is `http_method`, an empty attribute is no label, a
+//! resource attribute is no label unless promoted). Points whose attributes
+//! give one label set are one series, with one state per view and window
+//! and one lineage, as the backend keys them. Each series is interned to a
+//! dense id on its first point, and the attributes of that first point and
+//! its scope kept for the output (the backend translates them to the same
+//! label set) until every window holding it has closed; the id is then
+//! reused. The `$promql_series_identity` column carries the id as
 //! decimal text: a collector view is a leaf chain (`planner_views` refuses
 //! anything else), which only groups by it, so the text need not be the
-//! label map's canonical JSON. Label columns hold the point attribute of
-//! their name, empty when the point has none, as the executor's own PromQL
+//! label map's canonical JSON. Label columns hold the series' Prometheus
+//! label of their name, empty when it has none, as the executor's own PromQL
 //! label columns read a missing label.
 //!
 //! Windows close as `asap_sketches` closes them, per run group: a sample
@@ -30,8 +37,10 @@
 //! processor's idle timer). Closing a window ends its run's streams; the run
 //! seals its states, each encoded into a [`SketchEnvelope`] carrying the
 //! view's identity, the series' attributes and the window: a sketch as its
-//! ASAPv1 bytes, an exact accumulator (`Sum`, `Count`, `Min`, `Max`) as the
-//! executor's view layout of it (`StateColumn::view_bytes`, its fixed-width
+//! ASAPv1 bytes, an exact accumulator (`Sum`, `Count`, `Min`, `Max`) as a
+//! format version byte ([`EXACT_STATE_FORMAT_VERSION`]), a kind byte (0
+//! `Sum`, 1 `Count`, 2 `Min`, 3 `Max`), then the executor's view layout of
+//! it (`StateColumn::view_bytes`, its fixed-width
 //! little-endian record, e.g. a `Sum`'s sum, compensation and whether it saw
 //! a sample), the bytes ASAPQuery-backend keeps for the state it builds of
 //! the same view. A sketch's state counts its samples; an exact state's
@@ -106,11 +115,17 @@ use super::planner_views::{CollectorView, PlannerViews};
 use crate::envelope::{Lineage, SketchEnvelope, SketchType, ViewIdentity};
 use crate::matchers::write_series_key;
 use crate::observation::{KeyValue, Observation, ObservationValueKind, SourceDescriptor};
+use crate::prometheus_labels::series_labels;
 use crate::window::window_end_ms;
 
 /// The memory one window's run may hold (its states and queued batches)
 /// before the executor fails it; well above 100,000 series of a 5 s DDSketch.
 const RUN_MEMORY_LIMIT_BYTES: usize = 1 << 30;
+
+/// The first byte of an exact state's payload: the version of its format,
+/// `[version][kind][the executor's view-layout record]`. A reader refuses a
+/// payload of another version.
+pub const EXACT_STATE_FORMAT_VERSION: u8 = 1;
 
 /// An OTLP delta point's temporality, as `asap_sketches` stamps its states.
 const DELTA_TEMPORALITY: i32 = 1;
@@ -139,8 +154,9 @@ pub struct ViewExecutor {
 }
 
 /// What one view did with the samples of its metric so far. The views of a
-/// run group share its windows and retention, so a sample dropped or
-/// rejected for one is dropped or rejected for each.
+/// run group share its windows, retention and value domain, so a sample
+/// dropped or rejected for one is dropped or rejected for each; a value one
+/// view's summary refuses is rejected for that view's group only.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ViewCounts {
     /// Taken into one of the view's open windows, or, late, into a
@@ -148,7 +164,7 @@ pub struct ViewCounts {
     pub folded: u64,
     /// Late, of a window beyond the view's retention: dropped.
     pub beyond_retention: u64,
-    /// A value one of the run group's sketches refuses: dropped.
+    /// A value the view's summary refuses: dropped.
     pub rejected: u64,
 }
 
@@ -167,7 +183,7 @@ pub struct Closed {
 
 /// One source metric: its series and the run groups reading it.
 struct SourceMetric {
-    /// Series key (`write_series_key` of resource, then point attributes:
+    /// Series key (`write_series_key` of the series' Prometheus labels:
     /// Prometheus' label-set text, so values holding `;`, `=` or quotes
     /// never merge two series) to series id.
     ids: HashMap<String, u32, ahash::RandomState>,
@@ -181,6 +197,9 @@ struct SourceMetric {
     groups: Vec<RunGroup>,
     /// Reused buffer for the series key of the point being interned.
     key: String,
+    /// Resource attributes that are labels (Prometheus'
+    /// `otlp.promote_resource_attributes`), by their OTLP names.
+    promote_resource_attributes: Arc<[String]>,
     /// Per series id, its code in the batch being built (`u32::MAX`: none).
     codes: Vec<u32>,
 }
@@ -191,18 +210,25 @@ struct Series {
     key: String,
     /// The `$promql_series_identity` text: the series id in decimal.
     identity: Box<str>,
+    /// The attributes of its first point, emitted with its states.
     resource_labels: Vec<KeyValue>,
     labels: Vec<KeyValue>,
+    /// Its Prometheus labels, sorted by name: what `Scan` label columns
+    /// read.
+    prometheus_labels: Vec<KeyValue>,
     source: Arc<SourceDescriptor>,
     /// The latest window end (ms), over the groups, that holds a sample of
     /// it; once every group has closed it, the series is evicted.
     last_window_end_ms: u64,
 }
 
-/// The views of one source metric, one tumbling width and one retention.
+/// The views of one source metric, one tumbling width, one retention and
+/// one value domain.
 struct RunGroup {
     width_ms: u64,
     retention_ms: u64,
+    /// [`value_domain`] of every view of the group.
+    value_domain: String,
     /// The views' output nodes, in [`Self::views`] order.
     roots: Vec<u64>,
     views: Vec<GroupView>,
@@ -254,7 +280,7 @@ enum ScanColumn {
     Timestamp,
     Value,
     Identity,
-    /// The point attribute of this name.
+    /// The series' Prometheus label of this name.
     Label(String),
 }
 
@@ -334,15 +360,20 @@ impl ViewExecutor {
                     groups: Vec::new(),
                     key: String::new(),
                     codes: Vec::new(),
+                    promote_resource_attributes: Arc::from([]),
                 });
+            let value_domain = value_domain(view, &views.dag);
             let group = match metric.groups.iter().position(|g| {
-                g.width_ms == view.tumbling_window_width_ms && g.retention_ms == view.retention_ms
+                g.width_ms == view.tumbling_window_width_ms
+                    && g.retention_ms == view.retention_ms
+                    && g.value_domain == value_domain
             }) {
                 Some(group) => group,
                 None => {
                     metric.groups.push(RunGroup::new(
                         view.tumbling_window_width_ms,
                         view.retention_ms,
+                        value_domain,
                     ));
                     metric.groups.len() - 1
                 }
@@ -446,6 +477,18 @@ impl ViewExecutor {
         self.send(&mut closed);
         self.seal(&mut closed, false, true);
         closed
+    }
+
+    /// Makes the resource attributes `names` (OTLP names) labels of every
+    /// series of their resource, as Prometheus' and ASAPQuery-backend's
+    /// `promote_resource_attributes` do; set it to the backend's list.
+    /// Call before the first sample.
+    pub fn promote_resource_attributes(mut self, names: Vec<String>) -> Self {
+        let names: Arc<[String]> = names.into();
+        for metric in self.metrics.values_mut() {
+            metric.promote_resource_attributes = Arc::clone(&names);
+        }
+        self
     }
 
     /// This instance's producer epoch.
@@ -631,7 +674,9 @@ impl SourceMetric {
         labels: &[KeyValue],
         source: &Arc<SourceDescriptor>,
     ) -> u32 {
-        write_series_key(&mut self.key, 0, resource_labels, labels, &[]);
+        let prometheus_labels =
+            series_labels(resource_labels, labels, &self.promote_resource_attributes);
+        write_series_key(&mut self.key, 0, &[], &prometheus_labels, &[]);
         if let Some(&id) = self.ids.get(self.key.as_str()) {
             return id;
         }
@@ -641,6 +686,7 @@ impl SourceMetric {
             identity: id.to_string().into(),
             resource_labels: resource_labels.to_vec(),
             labels: labels.to_vec(),
+            prometheus_labels,
             source: Arc::clone(source),
             last_window_end_ms: 0,
         };
@@ -685,10 +731,11 @@ impl SourceMetric {
 }
 
 impl RunGroup {
-    fn new(width_ms: u64, retention_ms: u64) -> Self {
+    fn new(width_ms: u64, retention_ms: u64, value_domain: String) -> Self {
         Self {
             width_ms,
             retention_ms,
+            value_domain,
             roots: Vec::new(),
             views: Vec::new(),
             scan_nodes: Vec::new(),
@@ -770,10 +817,11 @@ impl RunGroup {
         Ok(())
     }
 
-    /// Whether every view's sketch takes `value`; a value one refuses would
-    /// fail the window's whole run, which the group's views share. So a
-    /// value only a DDSketch refuses (e.g. `5e-324`) is dropped for a KLL
-    /// view of the same group too.
+    /// Whether the group's views take `value`; a value one refuses would
+    /// fail the window's whole run, which the group's views share. The views
+    /// of a group have one [`value_domain`], so they all take or all refuse
+    /// it, and a value only a DDSketch refuses (e.g. `5e-324`) still
+    /// reaches a `Sum` or KLL view of the same metric, in its own group.
     fn takes(&self, value: f64) -> bool {
         self.views
             .iter()
@@ -1066,7 +1114,7 @@ impl ScanSlot {
                     }
                     ScanColumn::Label(name) => text.column(text.distinct.iter().map(|id| {
                         series_of(id)
-                            .labels
+                            .prometheus_labels
                             .iter()
                             .find(|kv| kv.key == *name)
                             .map_or("", |kv| kv.value.as_str())
@@ -1141,6 +1189,33 @@ fn encode(
     Ok(())
 }
 
+/// Which values the summary of `view` (a node of `dag`) takes, as a key:
+/// views share a run group, and so every sample, only when their keys are
+/// equal. An exact `Sum`, `Count`, `Min` or `Max` takes every value but a
+/// stale marker (the executor's one rule for the four); any other summary
+/// takes what its type and parameters take (a DDSketch's range depends on
+/// its α).
+fn value_domain(view: &CollectorView, dag: &PhysicalASAPDAG) -> String {
+    use asap_executor::planner::summary_type::ExactKind;
+    if let SummaryFamily::Exact(
+        ExactKind::Sum | ExactKind::Count | ExactKind::Min | ExactKind::Max,
+    ) = view.summary
+    {
+        return "exact Sum, Count, Min or Max".to_string();
+    }
+    let node = dag
+        .nodes
+        .iter()
+        .find(|n| n.id as u64 == view.identity.node_id)
+        .expect("a loaded view is a node of the DAG");
+    match &node.payload {
+        Operator::ASAP(ASAPOp::SummaryTumblingWindowChain { summary_type, .. }) => {
+            format!("{summary_type:?} {:?}", node.parameters)
+        }
+        other => format!("{other:?}"),
+    }
+}
+
 /// A stable hash of a series key (SipHash with fixed keys), naming the
 /// series across id reuse.
 fn key_hash(key: &str) -> u64 {
@@ -1162,8 +1237,9 @@ fn random_epoch() -> u64 {
 
 /// State `index` of `states` as the bytes the collector sends, and the
 /// samples it holds when the state counts them: a sketch's ASAPv1 bytes and
-/// count; an exact state's view layout (`StateColumn::view_bytes`, the
-/// bytes ASAPQuery-backend stores the state as) and `None`.
+/// count; for an exact state, `[EXACT_STATE_FORMAT_VERSION][kind]`
+/// ([`exact_kind_code`]) then its view layout (`StateColumn::view_bytes`,
+/// the bytes ASAPQuery-backend stores the state as), and `None`.
 fn state_bytes(
     summary: SummaryFamily,
     states: &StateColumn,
@@ -1175,11 +1251,32 @@ fn state_bytes(
             Ok((bytes, Some(count)))
         }
         SummaryFamily::Exact(kind) => {
+            let code = exact_kind_code(kind).ok_or_else(|| {
+                Error::Invalid(format!(
+                    "the collector does not encode exact {kind:?} states"
+                ))
+            })?;
             let bytes = states.view_bytes(index).ok_or_else(|| {
                 Error::Invalid(format!("an exact {kind:?} state has no view layout"))
             })?;
-            Ok((bytes.into_owned(), None))
+            let mut payload = Vec::with_capacity(2 + bytes.len());
+            payload.extend_from_slice(&[EXACT_STATE_FORMAT_VERSION, code]);
+            payload.extend_from_slice(&bytes);
+            Ok((payload, None))
         }
+    }
+}
+
+/// The kind byte of an exact state's payload: 0 `Sum`, 1 `Count`, 2 `Min`,
+/// 3 `Max`; `None` for a kind the collector does not build.
+fn exact_kind_code(kind: asap_executor::planner::summary_type::ExactKind) -> Option<u8> {
+    use asap_executor::planner::summary_type::ExactKind;
+    match kind {
+        ExactKind::Sum => Some(0),
+        ExactKind::Count => Some(1),
+        ExactKind::Min => Some(2),
+        ExactKind::Max => Some(3),
+        _ => None,
     }
 }
 
@@ -1964,6 +2061,154 @@ mod tests {
         assert_eq!(bytes_of(&built, 1), executor_build(Q01, 1, &samples));
     }
 
+    /// `Q01_LABELS` with its `region` predicate renamed to label `name`
+    /// matching `value`: `data{<name>="<value>", service!="s1"}`.
+    fn q01_labels_on(name: &str, value: &str) -> String {
+        Q01_LABELS
+            .replace("\"region\"", &format!("\"{name}\""))
+            .replace("\"r0\"", &format!("\"{value}\""))
+    }
+
+    /// The `label_0` values of `states`' series.
+    fn label_0s(states: &[SketchEnvelope]) -> Vec<String> {
+        let selected: std::collections::BTreeSet<String> = states
+            .iter()
+            .map(|s| {
+                s.labels
+                    .iter()
+                    .find(|kv| kv.key == "label_0")
+                    .unwrap()
+                    .value
+                    .clone()
+            })
+            .collect();
+        selected.into_iter().collect()
+    }
+
+    /// `data{job="j0", service!="s1"}`: `job` is the resource's
+    /// `service.name`, as the backend's raw path labels the series. Series
+    /// 0, 2 and 4 have `service.name` `j0` and `service` `s0`.
+    #[test]
+    fn a_job_predicate_selects_by_the_resources_service_name() {
+        let states = build(&q01_labels_on("job", "j0"), &samples(), 7);
+        assert_eq!(label_0s(&states), ["l0", "l2", "l4"]);
+    }
+
+    /// `data{deploy_region="r0", service!="s1"}` over points whose attribute
+    /// is `deploy.region`: the label is the attribute's Prometheus name.
+    #[test]
+    fn a_predicate_reads_the_attributes_prometheus_label_name() {
+        let samples: Vec<Observation> = samples()
+            .into_iter()
+            .map(|mut obs| {
+                for kv in &mut obs.labels {
+                    if kv.key == "region" {
+                        kv.key = "deploy.region".into();
+                    }
+                }
+                obs
+            })
+            .collect();
+        let states = build(&q01_labels_on("deploy_region", "r0"), &samples, 7);
+        assert_eq!(label_0s(&states), ["l0", "l3"]);
+    }
+
+    /// Points whose attributes differ only in ways Prometheus' translation
+    /// erases (`a.b` vs `a_b`, an empty attribute, a resource attribute that
+    /// is no label) are one series, as the backend keys them: one state per
+    /// window holding every sample, one lineage.
+    #[test]
+    fn points_with_one_prometheus_label_set_are_one_series() {
+        let point = |resource: Vec<KeyValue>, labels: Vec<KeyValue>, ts: u64, value: f64| {
+            let mut obs = sample(0, ts, value);
+            obs.resource_labels = resource;
+            obs.labels = labels;
+            obs
+        };
+        let job = || KeyValue::new("service.name", "j0");
+        let samples = [
+            point(vec![job()], vec![KeyValue::new("a.b", "x")], T - 3_000, 1.0),
+            point(vec![job()], vec![KeyValue::new("a_b", "x")], T - 2_000, 2.0),
+            point(
+                vec![job(), KeyValue::new("host.name", "h1")],
+                vec![KeyValue::new("a_b", "x"), KeyValue::new("empty", "")],
+                T - 1_000,
+                3.0,
+            ),
+        ];
+        let states = build(Q01, &samples, 1);
+        assert_eq!(states.len(), 1, "{states:#?}");
+        assert_eq!(states[0].count, 3);
+        assert_eq!(
+            crate::prometheus_labels::series_labels(
+                &states[0].resource_labels,
+                &states[0].labels,
+                &[]
+            ),
+            [KeyValue::new("a_b", "x"), KeyValue::new("job", "j0")]
+        );
+        assert_eq!(states[0].lineage.unwrap().sequence, 0);
+    }
+
+    /// The exact fixture plus `Q01`'s DDSketch view (node 100) over the same
+    /// `Scan`: views of one metric, width and retention whose summaries take
+    /// different values.
+    fn mixed_file() -> String {
+        let mut file: serde_json::Value = serde_json::from_str(EXACT).unwrap();
+        let q01: serde_json::Value = serde_json::from_str(Q01).unwrap();
+        let mut node = q01["dag"]["nodes"][1].clone();
+        node["id"] = 100.into();
+        let mut edge = q01["dag"]["edges"][0].clone();
+        edge["consumer"] = 100.into();
+        file["dag"]["nodes"].as_array_mut().unwrap().push(node);
+        file["dag"]["edges"].as_array_mut().unwrap().push(edge);
+        file["dag"]["roots"]
+            .as_array_mut()
+            .unwrap()
+            .push(100.into());
+        file["outputs"].as_array_mut().unwrap().push(100.into());
+        file.to_string()
+    }
+
+    /// A value only the DDSketch refuses (NaN, +Inf, `5e-324`) is dropped
+    /// for the DDSketch view only: `Sum`, `Count`, `Min` and `Max` take it,
+    /// as PromQL's `*_over_time` do.
+    #[test]
+    fn a_value_one_sketch_refuses_is_dropped_for_that_view_only() {
+        let file = mixed_file();
+        let views = super::super::planner_views::parse(&file).expect("loads");
+        let mut executor = ViewExecutor::new(&views).unwrap();
+        for (ts, value) in [
+            (T - 4_000, 1.0),
+            (T - 3_000, f64::INFINITY),
+            (T - 2_000, 5e-324),
+            (T - 1_000, 2.0),
+        ] {
+            executor.observe(&sample(0, ts, value));
+        }
+        let built = states(executor.drain());
+        let count_of = |node: u64| {
+            let state = built
+                .iter()
+                .find(|s| s.view.as_ref().unwrap().node_id == node && s.window_end_ms == T)
+                .unwrap_or_else(|| panic!("no state of node {node}"));
+            state.count
+        };
+        assert_eq!(count_of(100), 2, "DDSketch drops +Inf and 5e-324");
+        for (kind, node) in exact_nodes() {
+            assert_eq!(count_of(node), 4, "{kind:?} takes every value");
+        }
+        let index = views
+            .views
+            .iter()
+            .position(|v| v.identity.node_id == 100)
+            .unwrap();
+        for (i, counts) in executor.counts().iter().enumerate() {
+            let rejected = if i == index { 2 } else { 0 };
+            assert_eq!(counts.rejected, rejected, "view {i}");
+        }
+    }
+
     /// A series is evicted once every window holding it has closed, and its
     /// id reused by the next new series; a series seen again is interned
     /// anew and its states keep its own attributes.
@@ -2127,8 +2372,8 @@ mod tests {
             (none, &[("ab", "c")]),
             (none, &[("a", "bc")]),
             (none, &[("a", "b"), ("c", "d")]),
-            (&[("a", "b")], none),
-            (&[("a", "b")], &[("a", "b")]),
+            (&[("service.name", "b")], none),
+            (&[("service.name", "b")], &[("a", "b")]),
             (none, &[("a", "b")]),
             (none, &[("a", "b;c=d")]),
             (none, &[("a", "b;c=d;")]),
@@ -2199,9 +2444,10 @@ mod tests {
     }
 
     /// q01 with three more views of `data`: node 2, KLL k = 200 in 5 s
-    /// windows (the same run group, reading the shared `Scan` once), node 3,
-    /// DDSketch α 0.01 in 10 s windows (its own runs), and node 5 over a
-    /// second `Scan` of the same schema. Each view's states are the
+    /// windows (its own run group: a KLL takes values q01's DDSketch
+    /// refuses), node 3, DDSketch α 0.01 in 10 s windows (its own runs), and
+    /// node 5, q01's DDSketch over a second `Scan` of the same schema (q01's
+    /// group, reading the shared `Scan` once). Each view's states are the
     /// executor's own build of that view alone.
     #[test]
     fn several_views_of_one_metric_share_its_batches() {
@@ -2226,13 +2472,13 @@ mod tests {
             file["dag"]["edges"].as_array_mut().unwrap().push(edge);
         }
         // Node 4: a second Scan of `data`, of the same schema as node 0;
-        // node 5: DDSketch α 0.02 in 5 s windows over it.
+        // node 5: DDSketch α 0.05 in 5 s windows over it.
         let mut scan = file["dag"]["nodes"][0].clone();
         scan["id"] = 4.into();
         let mut over_scan = file["dag"]["nodes"][1].clone();
         over_scan["id"] = 5.into();
         over_scan["payload"]["ASAP"]["SummaryTumblingWindowChain"]["child"] = 4.into();
-        over_scan["parameters"] = serde_json::json!({"DDSketch": {"alpha": 0.02}});
+        over_scan["parameters"] = serde_json::json!({"DDSketch": {"alpha": 0.05}});
         file["dag"]["nodes"]
             .as_array_mut()
             .unwrap()
@@ -2248,8 +2494,9 @@ mod tests {
         let views = super::super::planner_views::parse(&file).expect("four views load");
         let executor = ViewExecutor::new(&views).unwrap();
         let groups = &executor.metrics["data"].groups;
-        assert_eq!(groups.len(), 2, "5 s and 10 s");
-        assert_eq!(groups[0].roots, [1, 2, 5]);
+        assert_eq!(groups.len(), 3, "5 s DDSketch, 5 s KLL, 10 s");
+        assert_eq!(groups[0].roots, [1, 5]);
+        assert_eq!(groups[1].roots, [2]);
         assert_eq!(groups[0].scans.len(), 1, "nodes 0 and 4 have one schema");
         assert_eq!(groups[0].scans[0].readers, 2, "node 0 once, node 4 once");
 
@@ -2343,6 +2590,43 @@ mod tests {
         }
     }
 
+    /// Every exact state's payload is `[format version 1][kind]` then the
+    /// view-layout record, kind 0 `Sum`, 1 `Count`, 2 `Min`, 3 `Max`.
+    #[test]
+    fn exact_states_carry_the_format_version_and_kind() {
+        let samples: Vec<Observation> = (0..4).map(|i| sample(0, T - 1_000 * i, 1.0)).collect();
+        let states = build(EXACT, &samples, 1);
+        for (kind, node) in exact_nodes() {
+            let state = states
+                .iter()
+                .find(|s| s.view.as_ref().unwrap().node_id == node)
+                .unwrap();
+            let code = match kind {
+                ExactKind::Sum => 0,
+                ExactKind::Count => 1,
+                ExactKind::Min => 2,
+                ExactKind::Max => 3,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(
+                state.payload[..2],
+                [EXACT_STATE_FORMAT_VERSION, code],
+                "{kind:?}"
+            );
+            assert_eq!(EXACT_STATE_FORMAT_VERSION, 1);
+            // Four samples of 1.0: sum and count 4, min and max 1.
+            let expected = match kind {
+                ExactKind::Sum | ExactKind::Count => 4.0,
+                _ => 1.0,
+            };
+            assert_eq!(
+                exact_value(kind, &state.payload[2..]),
+                Some(expected),
+                "{kind:?}"
+            );
+        }
+    }
+
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
     }
@@ -2423,7 +2707,8 @@ mod tests {
                     (end - 5_000, end)
                 );
                 assert_eq!(state.count, count, "{kind:?} {end}");
-                assert_eq!(hex(&state.payload), record, "{kind:?} {end}");
+                let header = format!("01{:02x}", exact_kind_code(kind).unwrap());
+                assert_eq!(hex(&state.payload), header + &record, "{kind:?} {end}");
             }
         }
     }
@@ -2463,7 +2748,7 @@ mod tests {
                     ExactKind::Min => values.iter().copied().fold(f64::INFINITY, f64::min),
                     _ => values.iter().copied().fold(f64::NEG_INFINITY, f64::max),
                 };
-                let value = exact_value(kind, &state.payload).unwrap();
+                let value = exact_value(kind, &state.payload[2..]).unwrap();
                 assert!(
                     (value - expected).abs() <= 1e-9 * expected.abs(),
                     "{kind:?} {end}: {value} vs {expected}"
@@ -2529,8 +2814,8 @@ mod tests {
             let window = windows[&key];
             assert_eq!(window.count, 7);
             let (a, b) = (
-                exact_value(kind, &window.payload).unwrap(),
-                exact_value(kind, &correction.payload).unwrap(),
+                exact_value(kind, &window.payload[2..]).unwrap(),
+                exact_value(kind, &correction.payload[2..]).unwrap(),
             );
             let merged = match kind {
                 ExactKind::Sum | ExactKind::Count => a + b,
@@ -2539,7 +2824,7 @@ mod tests {
             };
             assert_eq!(
                 merged,
-                exact_value(kind, &on_time[&key].payload).unwrap(),
+                exact_value(kind, &on_time[&key].payload[2..]).unwrap(),
                 "{kind:?}"
             );
         }

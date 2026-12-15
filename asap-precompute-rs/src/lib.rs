@@ -22,6 +22,7 @@ pub mod observation;
 #[cfg(feature = "otap")]
 pub mod otap;
 pub mod precompute;
+pub mod prometheus_labels;
 pub mod sketches;
 pub mod window;
 
