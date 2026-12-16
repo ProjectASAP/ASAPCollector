@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use asap_sketchlib::SketchAlgorithm;
 use asap_types::ir::operator::arguments::Source;
-use asap_types::ir::operator::{OperatorKind, Reduction};
+use asap_types::ir::operator::OperatorKind;
 use asap_types::ir::scalar::{ColumnRef, CompareOpKind, ScalarValue};
 use asap_types::ir::schema::{DataType, FieldDataType, Schema};
 use asap_types::ir::{ASAPOp, ExprSemantics, NonASAPOp, Operator, Predicate, ScalarExpr};
@@ -28,7 +28,7 @@ use super::capabilities::{collector_capabilities, variant_name};
 use super::config::{SketchTypeSpec, SKETCH_TYPES};
 use crate::envelope::ViewIdentity;
 use asap_collector_contract::capabilities::{
-    CollectorCapabilities, OperatorCapability, SummaryInputKind,
+    CollectorCapabilities, OperatorCapability, ReductionKind, SourceKind, SummaryInputKind,
 };
 use asap_collector_contract::metadata::view_metric_name;
 use asap_collector_contract::view_match::ViewMatchKey;
@@ -240,10 +240,7 @@ fn leaf_view(
             ),
         ));
     };
-    if !operator
-        .reductions
-        .contains(&variant_name::<Reduction>(reduction))
-    {
+    if !operator.reductions.contains(&ReductionKind::of(reduction)) {
         return Err(not_executable(
             id,
             "reduction",
@@ -288,14 +285,12 @@ fn leaf_view(
                 predicates,
                 schema,
             }) => {
-                if !operator.sources.contains(&variant_name(source)) {
+                let source_kind = SourceKind::of(source);
+                if !operator.sources.contains(&source_kind) {
                     return Err(not_executable(
                         node.id,
                         "source",
-                        format!(
-                            "{} is not in the collector's capabilities",
-                            variant_name(source)
-                        ),
+                        format!("{source_kind:?} is not in the collector's capabilities"),
                     ));
                 }
                 let Source::TimeSeries { metric } = source else {
@@ -339,17 +334,13 @@ fn operator_capability<'c>(
     capabilities: &'c CollectorCapabilities,
 ) -> Result<&'c OperatorCapability, CollectorViewsError> {
     let kind = OperatorKind::of(&node.payload);
-    capabilities
-        .operators
-        .iter()
-        .find(|operator| operator.kind == kind)
-        .ok_or_else(|| {
-            not_executable(
-                node.id,
-                "payload",
-                format!("{kind:?} is not in the collector's capabilities"),
-            )
-        })
+    capabilities.operator(kind).ok_or_else(|| {
+        not_executable(
+            node.id,
+            "payload",
+            format!("{kind:?} is not in the collector's capabilities"),
+        )
+    })
 }
 
 /// The chain's sketch, from its summary type, with its input and θ checked
@@ -651,6 +642,23 @@ mod tests {
         assert_eq!(view.retention_ms, 60_000);
         assert!(loaded.drops_raw("data"));
         assert!(!loaded.drops_raw("not_in_the_plan"));
+    }
+
+    /// The contract's `views_by_match_key` finds q01's one view, node 1,
+    /// under the match key the loader stamps on its states.
+    #[test]
+    fn q01_views_by_match_key_is_its_one_view() {
+        let file: CollectorViewsFile = serde_json::from_str(Q01).unwrap();
+        let [(key, node)] = file.views_by_match_key().unwrap().try_into().unwrap();
+        assert_eq!(node, 1);
+        let identity = &parse(Q01).unwrap().views[0].identity;
+        assert_eq!(
+            key.to_metadata_texts().unwrap(),
+            (
+                identity.view_state_key.clone(),
+                identity.view_selection.clone()
+            )
+        );
     }
 
     /// `data{region="r0", service!="s1"}`: the `Scan`'s predicates are

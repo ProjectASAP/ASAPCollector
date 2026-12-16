@@ -5,7 +5,8 @@
 use std::collections::BTreeMap;
 
 use asap_types::deployment_capabilities::{DeploymentCapabilities, SupportedSummary};
-use asap_types::ir::operator::OperatorKind;
+use asap_types::ir::operator::arguments::Source;
+use asap_types::ir::operator::{OperatorKind, Reduction};
 use asap_types::ir::scalar::CompareOpKind;
 use asap_types::summary_type::ExactKind;
 use serde::{Deserialize, Serialize, Serializer};
@@ -39,6 +40,88 @@ pub struct CollectorCapabilities {
     pub placement: Placement,
     /// The longest time after a window's end before it is emitted.
     pub window_close_delay_ms: u64,
+}
+
+impl CollectorCapabilities {
+    /// Reads `--print-capabilities` output and refuses what no collector
+    /// states: another `capabilities_version`, `sources` on an operator
+    /// other than `Scan`, `reductions` on an operator other than a summary
+    /// build, and an operator listed twice.
+    pub fn from_json(text: &str) -> Result<Self, CapabilitiesError> {
+        // The version first: a file of another version may not parse as this one.
+        #[derive(Deserialize)]
+        struct Version {
+            capabilities_version: u32,
+        }
+        let Version {
+            capabilities_version,
+        } = serde_json::from_str(text).map_err(CapabilitiesError::Parse)?;
+        if capabilities_version != CAPABILITIES_VERSION {
+            return Err(CapabilitiesError::Version(capabilities_version));
+        }
+        let capabilities: Self = serde_json::from_str(text).map_err(CapabilitiesError::Parse)?;
+        for (at, operator) in capabilities.operators.iter().enumerate() {
+            let kind = operator.kind;
+            if !operator.sources.is_empty() && kind != OperatorKind::Scan {
+                return Err(CapabilitiesError::Operators(format!("sources on {kind:?}")));
+            }
+            let builds_summary = matches!(
+                kind,
+                OperatorKind::SummaryTumblingWindowChain | OperatorKind::SummaryAgg
+            );
+            if !operator.reductions.is_empty() && !builds_summary {
+                return Err(CapabilitiesError::Operators(format!(
+                    "reductions on {kind:?}"
+                )));
+            }
+            if capabilities.operators[..at].iter().any(|o| o.kind == kind) {
+                return Err(CapabilitiesError::Operators(format!(
+                    "{kind:?} listed twice"
+                )));
+            }
+        }
+        Ok(capabilities)
+    }
+
+    /// The entry of operator `kind`, or `None` when the collector does not
+    /// run it.
+    pub fn operator(&self, kind: OperatorKind) -> Option<&OperatorCapability> {
+        self.operators.iter().find(|operator| operator.kind == kind)
+    }
+}
+
+/// Why [`CollectorCapabilities::from_json`] refuses a text. Every variant
+/// is bad input.
+#[derive(Debug)]
+pub enum CapabilitiesError {
+    /// The text's `capabilities_version`, which is not [`CAPABILITIES_VERSION`].
+    Version(u32),
+    /// The text is not capabilities JSON of this version.
+    Parse(serde_json::Error),
+    /// An operator entry no collector states, e.g. `sources on Filter`.
+    Operators(String),
+}
+
+impl std::fmt::Display for CapabilitiesError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Version(version) => write!(
+                f,
+                "capabilities_version {version} is not {CAPABILITIES_VERSION}"
+            ),
+            Self::Parse(error) => write!(f, "{error}"),
+            Self::Operators(reason) => write!(f, "operators: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for CapabilitiesError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Parse(error) => Some(error),
+            Self::Version(_) | Self::Operators(_) => None,
+        }
+    }
 }
 
 /// `executor`: `DeploymentCapabilities` with its planner serde, except that
@@ -168,10 +251,49 @@ pub struct OperatorCapability {
     pub kind: OperatorKind,
     /// `Scan`: the `Source` variants it reads, e.g. `TimeSeries`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub sources: Vec<String>,
+    pub sources: Vec<SourceKind>,
     /// A summary build: the `Reduction` variants it runs, e.g. `PerEntity`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub reductions: Vec<String>,
+    pub reductions: Vec<ReductionKind>,
+}
+
+/// A planner `Source` variant without its arguments, by the variant's name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SourceKind {
+    /// `Source::TimeSeries`.
+    TimeSeries,
+    /// `Source::Table`.
+    Table,
+}
+
+impl SourceKind {
+    /// The kind of `source`, e.g. `TimeSeries` for `Source::TimeSeries { .. }`.
+    pub fn of(source: &Source) -> Self {
+        match source {
+            Source::TimeSeries { .. } => Self::TimeSeries,
+            Source::Table { .. } => Self::Table,
+        }
+    }
+}
+
+/// A planner `Reduction` variant without its arguments, by the variant's
+/// name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ReductionKind {
+    /// `Reduction::PerEntity`: one state per series.
+    PerEntity,
+    /// `Reduction::Reduce`: one state per group of its group keys.
+    Reduce,
+}
+
+impl ReductionKind {
+    /// The kind of `reduction`, e.g. `PerEntity` for `Reduction::PerEntity`.
+    pub fn of<C>(reduction: &Reduction<C>) -> Self {
+        match reduction {
+            Reduction::PerEntity => Self::PerEntity,
+            Reduction::Reduce(_) => Self::Reduce,
+        }
+    }
 }
 
 /// How series are partitioned across collector instances.
@@ -230,7 +352,7 @@ mod tests {
             exact_accumulators: vec![ExactKind::Sum],
             operators: vec![OperatorCapability {
                 kind: OperatorKind::Scan,
-                sources: vec!["TimeSeries".into()],
+                sources: vec![SourceKind::TimeSeries],
                 reductions: Vec::new(),
             }],
             placement: Placement {
@@ -268,5 +390,102 @@ mod tests {
         assert!(serde_json::from_value::<CollectorCapabilities>(unknown).is_err());
         json["executor"]["surprise"] = 1.into();
         assert!(serde_json::from_value::<CollectorCapabilities>(json).is_err());
+    }
+
+    /// `from_json` reads the printed JSON back, and finds each listed
+    /// operator by its kind.
+    #[test]
+    fn from_json_reads_the_printed_json() {
+        let json = serde_json::to_string(&example()).unwrap();
+        let read = CollectorCapabilities::from_json(&json).unwrap();
+        assert_eq!(read, example());
+        let scan = read.operator(OperatorKind::Scan).unwrap();
+        assert_eq!(scan.sources, [SourceKind::TimeSeries]);
+        assert!(read.operator(OperatorKind::Join).is_none());
+    }
+
+    /// `from_json` on `example()` with `edit` applied: the refusal's text.
+    fn refusal(edit: impl FnOnce(&mut serde_json::Value)) -> String {
+        let mut json = serde_json::to_value(example()).unwrap();
+        edit(&mut json);
+        CollectorCapabilities::from_json(&json.to_string())
+            .unwrap_err()
+            .to_string()
+    }
+
+    /// Another `capabilities_version` is refused, naming both versions.
+    #[test]
+    fn another_version_is_refused() {
+        let text = refusal(|json| json["capabilities_version"] = 2.into());
+        assert_eq!(text, "capabilities_version 2 is not 3");
+    }
+
+    /// A text that is not capabilities JSON is refused with serde's error.
+    #[test]
+    fn a_text_that_is_not_capabilities_json_is_refused() {
+        let error = CollectorCapabilities::from_json("{}").unwrap_err();
+        assert!(matches!(error, CapabilitiesError::Parse(_)), "{error}");
+        assert!(
+            error.to_string().contains("capabilities_version"),
+            "{error}"
+        );
+    }
+
+    /// A source or reduction name the planner does not have is refused.
+    #[test]
+    fn unknown_source_and_reduction_names_are_refused() {
+        let text = refusal(|json| json["operators"][0]["sources"] = serde_json::json!(["Logs"]));
+        assert!(text.contains("unknown variant `Logs`"), "{text}");
+        let text = refusal(|json| {
+            json["operators"][0]["kind"] = "SummaryAgg".into();
+            json["operators"][0]["sources"] = serde_json::json!([]);
+            json["operators"][0]["reductions"] = serde_json::json!(["PerSeries"]);
+        });
+        assert!(text.contains("unknown variant `PerSeries`"), "{text}");
+    }
+
+    /// `sources` on an operator other than `Scan` is refused.
+    #[test]
+    fn sources_off_a_scan_are_refused() {
+        let text = refusal(|json| json["operators"][0]["kind"] = "Filter".into());
+        assert_eq!(text, "operators: sources on Filter");
+    }
+
+    /// `reductions` on an operator that builds no summary is refused.
+    #[test]
+    fn reductions_off_a_summary_build_are_refused() {
+        let text = refusal(|json| {
+            json["operators"][0]["reductions"] = serde_json::json!(["PerEntity"]);
+        });
+        assert_eq!(text, "operators: reductions on Scan");
+    }
+
+    /// An operator listed twice is refused.
+    #[test]
+    fn an_operator_listed_twice_is_refused() {
+        let text = refusal(|json| {
+            let scan = json["operators"][0].clone();
+            json["operators"].as_array_mut().unwrap().push(scan);
+        });
+        assert_eq!(text, "operators: Scan listed twice");
+    }
+
+    /// The kinds print as the planner's variant names.
+    #[test]
+    fn kinds_are_the_planner_variant_names() {
+        let source = Source::Table {
+            table_ref: "t".into(),
+        };
+        assert_eq!(SourceKind::of(&source), SourceKind::Table);
+        let reduction: Reduction = Reduction::PerEntity;
+        assert_eq!(ReductionKind::of(&reduction), ReductionKind::PerEntity);
+        assert_eq!(
+            serde_json::to_string(&[ReductionKind::PerEntity, ReductionKind::Reduce]).unwrap(),
+            r#"["PerEntity","Reduce"]"#
+        );
+        assert_eq!(
+            serde_json::to_string(&[SourceKind::TimeSeries, SourceKind::Table]).unwrap(),
+            r#"["TimeSeries","Table"]"#
+        );
     }
 }
