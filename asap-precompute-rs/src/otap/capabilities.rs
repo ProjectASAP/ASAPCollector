@@ -23,12 +23,12 @@
 
 use asap_collector_contract::capabilities::{
     CollectorCapabilities, CollectorSummary, ExecutorCapabilities, OperatorCapability,
-    PartitionedBy, Placement, SummaryInputKind, CAPABILITIES_VERSION,
+    PartitionedBy, Placement, ReductionKind, SourceKind, SummaryInputKind, CAPABILITIES_VERSION,
 };
 use asap_types::deployment_capabilities::{
     CounterSemanticsSupport, DeploymentCapabilities, SupportedSummary,
 };
-use asap_types::ir::operator::{OperatorKind, Reduction, Source};
+use asap_types::ir::operator::OperatorKind;
 use asap_types::ir::scalar::CompareOpKind;
 use asap_types::summary_type::ExactKind;
 use serde::Serialize;
@@ -36,8 +36,8 @@ use serde::Serialize;
 use super::config::SKETCH_TYPES;
 use super::processor::WINDOW_CLOSE_DELAY;
 
-/// The serde name of `value`'s enum variant, e.g. `TimeSeries` for
-/// `Source::TimeSeries { .. }`, so the printed names are the planner's.
+/// The serde name of `value`'s enum variant, e.g. `DDSketch` for
+/// `SketchParams::DDSketch { .. }`.
 pub(crate) fn variant_name<T: Serialize>(value: &T) -> String {
     match serde_json::to_value(value).expect("a planner enum serializes") {
         serde_json::Value::String(name) => name,
@@ -79,7 +79,6 @@ pub fn collector_capabilities() -> CollectorCapabilities {
         },
         ..Default::default()
     };
-    let per_entity: Reduction = Reduction::PerEntity;
     CollectorCapabilities {
         capabilities_version: CAPABILITIES_VERSION,
         executor: ExecutorCapabilities {
@@ -96,9 +95,7 @@ pub fn collector_capabilities() -> CollectorCapabilities {
         operators: vec![
             OperatorCapability {
                 kind: OperatorKind::Scan,
-                sources: vec![variant_name(&Source::TimeSeries {
-                    metric: String::new(),
-                })],
+                sources: vec![SourceKind::TimeSeries],
                 reductions: Vec::new(),
             },
             OperatorCapability {
@@ -110,7 +107,7 @@ pub fn collector_capabilities() -> CollectorCapabilities {
             OperatorCapability {
                 kind: OperatorKind::SummaryTumblingWindowChain,
                 sources: Vec::new(),
-                reductions: vec![variant_name(&per_entity)],
+                reductions: vec![ReductionKind::PerEntity],
             },
         ],
         placement: Placement {
@@ -167,11 +164,11 @@ mod tests {
         );
     }
 
-    /// The printed JSON reads back into the contract's type as the value
-    /// it was printed from.
+    /// The printed JSON passes the contract's checks and reads back as the
+    /// value it was printed from.
     #[test]
     fn output_reads_back_into_the_contract_type() {
-        let loaded: CollectorCapabilities = serde_json::from_str(&capabilities_json()).unwrap();
+        let loaded = CollectorCapabilities::from_json(&capabilities_json()).unwrap();
         assert_eq!(loaded, collector_capabilities());
         assert_eq!(loaded.window_close_delay_ms, 6000);
     }
