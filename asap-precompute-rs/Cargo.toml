@@ -9,7 +9,7 @@ license = "MIT"
 [dependencies]
 # The rev ASAPPlanner's workspace pins (see `asap-types` below), so Cargo
 # builds one asap_sketchlib for both.
-asap_sketchlib = { git = "https://github.com/ProjectASAP/asap_sketchlib", rev = "d050037bb127d425cb4160ea9b5960856ef3188c" }
+asap_sketchlib = { git = "https://github.com/ProjectASAP/asap_sketchlib", rev = "c5f786637766461532d5ee310436cae8bb61d152" }
 serde = { version = "1", features = ["derive", "rc"] }
 thiserror = "1"
 # The wire contract with the backend that ingests collector view states:
@@ -60,12 +60,12 @@ tokio = { version = "1", features = ["sync", "rt", "time", "net"], optional = tr
 # ASAPPlanner's shared types only (no planner, executor or solver), for the
 # `otap` modules (capabilities, collector views); `asap-collector-contract`
 # builds it anyway. Its asap_sketchlib is the rev pinned above.
-asap-types = { git = "https://github.com/ProjectASAP/ASAPPlanner", rev = "a569a23a5a303c0fb1c165a863e3dc4dd92a15e3", package = "asap-types", optional = true }
+asap-types = { git = "https://github.com/ProjectASAP/ASAPPlanner", rev = "0282103cfa9f3c9385f1d3afca81aef0ba40d1b5", package = "asap-types", optional = true }
 # ASAPPlanner's executor at the same revision, which builds the collector
 # views' states (`otap::view_executor`). It adds no crate beyond those above:
 # its Arrow is the 58.x the OTAP crates resolve, its asap_sketchlib the rev
 # pinned above.
-asap-executor = { git = "https://github.com/ProjectASAP/ASAPPlanner", rev = "a569a23a5a303c0fb1c165a863e3dc4dd92a15e3", package = "asap-executor", optional = true }
+asap-executor = { git = "https://github.com/ProjectASAP/ASAPPlanner", rev = "0282103cfa9f3c9385f1d3afca81aef0ba40d1b5", package = "asap-executor", optional = true }
 futures = { version = "0.3", optional = true }
 # A fast hasher for the collector views' per-point series lookup.
 ahash = { version = "0.8", optional = true }
