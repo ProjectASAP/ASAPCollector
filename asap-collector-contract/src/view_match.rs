@@ -183,12 +183,19 @@ mod tests {
     /// before keys named one) is refused: its states would be misread.
     #[test]
     fn keys_of_another_state_format_are_refused() {
-        for key in [
-            KEY.replace(r#""state_format_version":2,"#, ""),
-            KEY.replace(r#""state_format_version":2"#, r#""state_format_version":1"#),
+        for (key, refusal) in [
+            (
+                KEY.replace(r#""state_format_version":2,"#, ""),
+                "missing field `state_format_version`",
+            ),
+            (
+                KEY.replace(r#""state_format_version":2"#, r#""state_format_version":1"#),
+                "view states written in state format 1, this build reads state format 2",
+            ),
         ] {
             let err = ViewMatchKey::from_metadata_texts(&key, REGION_R0).unwrap_err();
             assert!(err.starts_with("asap.view_state_key"), "{err}");
+            assert!(err.contains(refusal), "{err}");
         }
     }
 }
