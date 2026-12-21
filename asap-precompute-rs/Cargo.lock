@@ -359,7 +359,7 @@ dependencies = [
 [[package]]
 name = "asap-executor"
 version = "0.1.0"
-source = "git+https://github.com/ProjectASAP/ASAPPlanner?rev=a98bc5dcfe02240f8e3981d1087c46d55c5e51e4#a98bc5dcfe02240f8e3981d1087c46d55c5e51e4"
+source = "git+https://github.com/ProjectASAP/ASAPPlanner?rev=efe05d9afc41742922d2a25b166f03e793bb0e24#efe05d9afc41742922d2a25b166f03e793bb0e24"
 dependencies = [
  "ahash 0.8.12",
  "arrow",
@@ -409,7 +409,7 @@ dependencies = [
 [[package]]
 name = "asap-types"
 version = "0.1.0"
-source = "git+https://github.com/ProjectASAP/ASAPPlanner?rev=a98bc5dcfe02240f8e3981d1087c46d55c5e51e4#a98bc5dcfe02240f8e3981d1087c46d55c5e51e4"
+source = "git+https://github.com/ProjectASAP/ASAPPlanner?rev=efe05d9afc41742922d2a25b166f03e793bb0e24#efe05d9afc41742922d2a25b166f03e793bb0e24"
 dependencies = [
  "asap_sketchlib",
  "serde",
