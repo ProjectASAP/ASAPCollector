@@ -16,6 +16,7 @@ profiling.
 | Tier | Workflow | Trigger | What it checks |
 |---|---|---|---|
 | Per-merge smoke | `ci.yml` | every PR and push to `main` | `cargo fmt`, `clippy -D warnings`, `cargo test`, then `deploy/telemetry-functions/acceptance.py` on real collector containers. All stages share the runner's 4 vCPUs, so this is a correctness smoke, not a capacity measurement. |
+| PR benchmark smoke | `asap-sketch-benchmark.yml` | PRs touching `asap-precompute-rs/`, `benchmarks/` or the workflow | Reduced sweep (25k and 100k offered/s/source, 65,536-point windows, 1 repetition: 10 runs of ~50 s) with the same correctness checks as the nightly; no regression comparison. |
 | Nightly sweep | `asap-sketch-benchmark.yml` | 02:30 UTC daily, manual | Full `run-nightly.sh` sweep, then `compare-summaries.py` against the previous successful `main` run. The step fails (with an annotation and the table in the job summary) when any row's median signals/s drops more than `regression_margin` (default 10%). |
 | On-demand comparison | `benchmark-on-demand.yml` | PR comment starting with `/benchmark` from an owner, member or collaborator | Reduced sweep (25k and 100k offered/s/source, 65,536-point windows, 1 repetition) on `main` and on the PR head; the comparison table is posted as a PR comment. |
 

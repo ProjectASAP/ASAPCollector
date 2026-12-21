@@ -18,16 +18,26 @@ permissions:
   contents: read
   actions: read # download the previous nightly's artifact
 
+# Nightly and manual runs share one group with benchmark-on-demand.yml (one
+# dedicated benchmark runner); a PR run only replaces that PR's older run.
 concurrency:
-  group: asap-sketch-nightly
-  cancel-in-progress: false
+  group: ${{ github.event_name == 'pull_request' && format('asap-sketch-pr-{0}', github.ref) || 'asap-sketch-nightly' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   benchmark:
     # A registered self-hosted runner (repository variable BENCH_RUNNER, its
     # label) gives exclusive cores; otherwise fall back to a shared runner.
     runs-on: ${{ vars.BENCH_RUNNER || 'ubuntu-24.04' }}
-    timeout-minutes: 240
+    # Every run lasts ~50 s whatever its rate. A PR runs a reduced sweep
+    # (2 rates x 1 window x 5 scenarios x 1 repetition = 10 runs, ~10 min); the
+    # nightly runs the full sweep (7 x 3 x 5 x 3 = 315 runs, ~4.5 h on a shared
+    # runner, plus ~20 min of builds), just under the hosted runner's 6 h limit.
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 60 || 350 }}
+    env:
+      TRAFFIC_RATES: ${{ github.event_name == 'pull_request' && '25000 100000' || '10000 25000 50000 100000 200000 300000 400000' }}
+      WINDOW_POINTS: ${{ github.event_name == 'pull_request' && '65536' || '16384 65536 262144' }}
+      REPETITIONS: ${{ github.event_name == 'pull_request' && '1' || '3' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -40,21 +50,26 @@ jobs:
       - name: Test streaming window correctness
         run: cargo test --manifest-path asap-precompute-rs/Cargo.toml --release --features stream-benchmark --bin asap-stream-bench
       - name: Run persistent OTLP network benchmark
-        run: ./benchmarks/run-nightly.sh ${{ !vars.BENCH_RUNNER && '--allow-shared-infrastructure' || '' }}
+        run: >-
+          ./benchmarks/run-nightly.sh --traffic-rates $TRAFFIC_RATES --window-points $WINDOW_POINTS
+          --repetitions $REPETITIONS ${{ !vars.BENCH_RUNNER && '--allow-shared-infrastructure' || '' }}
       - name: Verify streaming measurements
         run: |
           python3 - <<'PYCODE'
-          import json
+          import json, os
           from pathlib import Path
           root = Path("benchmark-results/streaming")
           runs = json.loads((root / "runs.json").read_text())
           summary = json.loads((root / "summary.json").read_text())
           capacity = json.loads((root / "capacity.json").read_text())
-          assert len(runs) == 315
-          assert len(summary) == 105
-          assert len(json.loads((root / "resources.json").read_text())) == 735
-          assert len(capacity) == 3
-          assert all(row["repetitions"] == 3 for row in summary)
+          repetitions = int(os.environ["REPETITIONS"])
+          windows = len(os.environ["WINDOW_POINTS"].split())
+          rows = len(os.environ["TRAFFIC_RATES"].split()) * windows * 5  # five scenarios
+          assert len(runs) == rows * repetitions
+          assert len(summary) == rows
+          assert len(json.loads((root / "resources.json").read_text())) == rows * 7  # seven roles
+          assert len(capacity) == windows
+          assert all(row["repetitions"] == repetitions for row in summary)
           assert all("sustainable" in row for row in summary)
           for run in runs:
               assert run["correctness"] == "passed"
@@ -85,7 +100,9 @@ jobs:
           previous=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow asap-sketch-benchmark.yml \
             --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
           if [ -z "$previous" ]; then echo "No previous successful nightly; skipping."; exit 0; fi
-          gh run download "$previous" --repo "$GITHUB_REPOSITORY" --name "asap-sketch-benchmark-$previous" --dir "$RUNNER_TEMP/previous"
+          if ! gh run download "$previous" --repo "$GITHUB_REPOSITORY" --name "asap-sketch-benchmark-$previous" --dir "$RUNNER_TEMP/previous"; then
+            echo "Run $previous has no artifact (expired after 30 days); skipping."; exit 0
+          fi
           status=0
           python3 benchmarks/compare-summaries.py "$RUNNER_TEMP/previous/streaming/summary.csv" \
             benchmark-results/streaming/summary.csv --margin "$MARGIN" > comparison.md || status=$?
