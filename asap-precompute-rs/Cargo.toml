@@ -60,12 +60,12 @@ tokio = { version = "1", features = ["sync", "rt", "time", "net"], optional = tr
 # ASAPPlanner's shared types only (no planner, executor or solver), for the
 # `otap` modules (capabilities, collector views); `asap-collector-contract`
 # builds it anyway. Its asap_sketchlib is the rev pinned above.
-asap-types = { git = "https://github.com/ProjectASAP/ASAPPlanner", rev = "80c4e1258c0dec302af070a8428bd62bd826964e", package = "asap-types", optional = true }
+asap-types = { git = "https://github.com/ProjectASAP/ASAPPlanner", rev = "028884f6e55018b6c664d8abb60684c6e97e9d91", package = "asap-types", optional = true }
 # ASAPPlanner's executor at the same revision, which builds the collector
 # views' states (`otap::view_executor`). It adds no crate beyond those above:
 # its Arrow is the 58.x the OTAP crates resolve, its asap_sketchlib the rev
 # pinned above.
-asap-executor = { git = "https://github.com/ProjectASAP/ASAPPlanner", rev = "80c4e1258c0dec302af070a8428bd62bd826964e", package = "asap-executor", optional = true }
+asap-executor = { git = "https://github.com/ProjectASAP/ASAPPlanner", rev = "028884f6e55018b6c664d8abb60684c6e97e9d91", package = "asap-executor", optional = true }
 futures = { version = "0.3", optional = true }
 # A fast hasher for the collector views' per-point series lookup.
 ahash = { version = "0.8", optional = true }

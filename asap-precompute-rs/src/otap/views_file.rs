@@ -38,7 +38,7 @@ use asap_collector_contract::views_file::CollectorViewsFile;
 /// `asap-types` this crate pins (`Cargo.toml`); bump the two together. The
 /// constant lives in the `asap-planner` crate, which the collector does not
 /// build.
-pub const INSTALLABLE_PLAN_WIRE_VERSION: u32 = 16;
+pub const INSTALLABLE_PLAN_WIRE_VERSION: u32 = 18;
 
 /// One checked collector view, in the planner's terms: what a window state
 /// of the collector must build, one state per series.
