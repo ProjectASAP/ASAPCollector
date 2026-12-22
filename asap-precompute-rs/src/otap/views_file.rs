@@ -15,7 +15,7 @@ use asap_types::ir::operator::OperatorKind;
 use asap_types::ir::scalar::{ColumnRef, CompareOpKind, ScalarValue};
 use asap_types::ir::schema::{DataType, FieldDataType, Schema};
 use asap_types::ir::{ASAPOp, ExprSemantics, NonASAPOp, Operator, Predicate, ScalarExpr};
-use asap_types::plan::materialized_view::InstallableDagError;
+use asap_types::plan::materialized_view::{InstallableDagError, ViewRetention};
 use asap_types::plan::physical_asap_dag::{
     PhysicalASAPDAG, PhysicalASAPDAGNode, PhysicalASAPNodeId,
 };
@@ -38,7 +38,7 @@ use asap_collector_contract::views_file::CollectorViewsFile;
 /// `asap-types` this crate pins (`Cargo.toml`); bump the two together. The
 /// constant lives in the `asap-planner` crate, which the collector does not
 /// build.
-pub const INSTALLABLE_PLAN_WIRE_VERSION: u32 = 18;
+pub const INSTALLABLE_PLAN_WIRE_VERSION: u32 = 19;
 
 /// One checked collector view, in the planner's terms: what a window state
 /// of the collector must build, one state per series.
@@ -194,13 +194,16 @@ pub fn parse(text: &str) -> Result<CollectorViews, CollectorViewsError> {
                 view_state_key,
                 view_selection,
             };
-            leaf_view(
-                &nodes,
-                nodes[&root],
-                &capabilities,
-                identity,
-                view.retention_ms(),
-            )
+            // A view refreshed once over an absolute window is built by
+            // the backend's one ingestion run, never by the collector.
+            let ViewRetention::BackFromNewestEvaluationMs(retention_ms) = view.retention() else {
+                return Err(not_executable(
+                    root,
+                    "retention_ms",
+                    "a view kept until the plan is removed is refreshed once, not by the collector",
+                ));
+            };
+            leaf_view(&nodes, nodes[&root], &capabilities, identity, retention_ms)
         })
         .collect::<Result<_, _>>()?;
     Ok(CollectorViews {
