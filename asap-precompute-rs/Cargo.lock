@@ -351,10 +351,15 @@ dependencies = [
 name = "asap-collector-contract"
 version = "0.1.0"
 dependencies = [
+ "asap-collector-otlp",
  "asap-types",
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "asap-collector-otlp"
+version = "0.1.0"
 
 [[package]]
 name = "asap-executor"
