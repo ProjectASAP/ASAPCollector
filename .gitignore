@@ -26,3 +26,4 @@ benchmark-results/
 # Python bytecode
 __pycache__/
 /asap-collector-contract/Cargo.lock
+/asap-collector-otlp/Cargo.lock

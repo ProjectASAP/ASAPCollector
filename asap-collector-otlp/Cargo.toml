@@ -1,0 +1,15 @@
+[package]
+name = "asap-collector-otlp"
+version = "0.1.0"
+edition = "2021"
+description = "How the ASAP collector's OTLP is read: the OTLP-to-Prometheus label rules and the keys that mark a collector view state."
+license = "MIT"
+
+# No dependencies: an OTLP receiver that labels raw samples and routes view
+# states needs these rules without the planner's types.
+[dependencies]
+
+[dev-dependencies]
+# The golden table's test reads it as JSON.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

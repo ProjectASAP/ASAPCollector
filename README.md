@@ -12,11 +12,14 @@ OTAP Dataflow's Arrow-native streaming model as a single unified
 
 ## Layout
 
-Two crates. [`asap-collector-contract/`](./asap-collector-contract) is the
-wire contract with the backend that ingests collector view states (sequence
-frame, view metadata keys, `collector-views.json`, capabilities, exact state
-header, OTLP → Prometheus labels and their golden table); the backend pins
-it by git rev. [`asap-precompute-rs/`](./asap-precompute-rs) is the
+Three crates. [`asap-collector-otlp/`](./asap-collector-otlp) is how the
+collector's OTLP is read, with no dependencies: the OTLP → Prometheus label
+rules with their golden table, and the view metadata and state keys.
+[`asap-collector-contract/`](./asap-collector-contract) is the wire contract
+with the backend that ingests collector view states (sequence frame,
+`collector-views.json`, capabilities, exact state header, view match keys),
+and re-exports `asap-collector-otlp`'s modules; the backend pins both by
+git rev. [`asap-precompute-rs/`](./asap-precompute-rs) is the
 collector, at three feature levels, each `cargo build`-able on its own with
 no manual staging or overlay step:
 

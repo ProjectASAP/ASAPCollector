@@ -396,7 +396,7 @@ state (`otlp-body.pb`).
   sent to each open run it falls in. The executor re-applies the window
   bounds and the views' label predicates.
 - **Series.** A metric's series is its Prometheus label set
-  (`asap_collector_contract::prometheus_labels`: `service.name` is `job`,
+  (`asap_collector_otlp::prometheus_labels`: `service.name` is `job`,
   `http.method` is `http_method`, an int, double, bool or bytes value is its
   text (`200`, `1.5`, `true`, `[1, 2]`), an empty attribute is no label, a
   resource attribute is no label unless `collector-views.json`'s

@@ -41,6 +41,12 @@ jobs:
           cargo fmt --check
           cargo clippy --all-targets -- -D warnings
           cargo test
+      - name: asap-collector-otlp
+        working-directory: asap-collector-otlp
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test
 
   acceptance:
     needs: checks
