@@ -17,7 +17,8 @@
 //!   `service.instance.id` gives `instance`, over any point attribute of
 //!   that name; and each resource attribute named in
 //!   `promote_resource_attributes` is a label where no point attribute gave
-//!   it. An empty value is no label.
+//!   it. An empty value is no label. A list of names to promote is read by
+//!   [`promoted_resource_attributes`].
 //!
 //! [`GOLDEN_OTLP_PROMETHEUS_LABELS`] pins these rules.
 
@@ -154,10 +155,9 @@ impl ResourceLabels {
 
 /// The resource attributes a list of names promotes, as a command line
 /// gives them (for example `--otlp-promote-resource-attributes`): each name
-/// trimmed, empty ones left out. A collector-views file's
-/// `promote_resource_attributes` and every receiver that labels the
-/// collector's OTLP read such a list through this one rule, so the
-/// collector and the receiver promote the same attributes.
+/// trimmed, empty ones left out. The list written into a collector-views
+/// file and every receiver's flag go through this rule, so the collector
+/// and the receiver promote the same attributes.
 pub fn promoted_resource_attributes(names: &[String]) -> Vec<String> {
     names
         .iter()
@@ -277,16 +277,31 @@ mod tests {
             .series_labels(pairs(&attributes))
     }
 
-    /// Every case of the golden table.
+    /// A promote list is read as given, trimmed: duplicates, order and case
+    /// are kept, and only empty names are dropped.
     #[test]
     fn promoted_resource_attributes_are_trimmed_without_empty_names() {
-        let names = [" deployment.environment ", "", "  ", "host.name"].map(String::from);
+        let names = [
+            " deployment.environment ",
+            "",
+            "  ",
+            "host.name",
+            "\tHost.Name\n",
+            "host.name",
+        ]
+        .map(String::from);
         assert_eq!(
             promoted_resource_attributes(&names),
-            ["deployment.environment", "host.name"]
+            [
+                "deployment.environment",
+                "host.name",
+                "Host.Name",
+                "host.name"
+            ]
         );
     }
 
+    /// Every case of the golden table.
     #[test]
     fn series_labels_match_the_golden_table() {
         let table: Table = serde_json::from_str(GOLDEN_OTLP_PROMETHEUS_LABELS).unwrap();
