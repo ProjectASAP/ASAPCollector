@@ -2479,7 +2479,7 @@ mod tests {
 
     /// n1's view state key in the q01 fixture
     /// (`tests/fixtures/collector-views/q01`).
-    const Q01_KEY: &str = r#"{"definition_id":"5597d603bdf9f1a148d7c7e5344c1a97","state_format_version":2,"window":{"tumbling":{"width_ms":5000}},"logical_properties":{"parameters":{"DDSketch":{"alpha":0.05}}}}"#;
+    const Q01_KEY: &str = r#"{"definition_id":"5597d603bdf9f1a148d7c7e5344c1a97","state_format_version":3,"window":{"tumbling":{"width_ms":5000}},"logical_properties":{"parameters":{"DDSketch":{"alpha":0.05}}}}"#;
 
     /// The q01 view's identity, as the loader reads it from the fixture.
     fn q01_view() -> Arc<ViewIdentity> {

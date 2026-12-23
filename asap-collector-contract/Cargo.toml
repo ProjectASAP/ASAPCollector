@@ -10,7 +10,7 @@ license = "MIT"
 asap-collector-otlp = { path = "../asap-collector-otlp" }
 # The rev `asap-precompute-rs` pins; a dependent must pin the same rev, so
 # the planner types it passes in and out are one crate.
-asap-types = { git = "https://github.com/ProjectASAP/ASAPPlanner", rev = "07ea686b64eae10155c83cb087fd435a2064eb9a", package = "asap-types" }
+asap-types = { git = "https://github.com/ProjectASAP/ASAPPlanner", rev = "0fef9215503b3a406e362e6627d4fbd5ca3103bc", package = "asap-types" }
 serde = { version = "1", features = ["derive"] }
 # `executor`'s capabilities: the planner's `DeploymentCapabilities` serde
 # with the collector's sketch entries in front.

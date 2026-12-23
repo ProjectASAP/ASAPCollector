@@ -15,7 +15,7 @@ use crate::observation::{KeyValue, SourceDescriptor};
 /// `asap.view_state_key`, `asap.view_selection`).
 ///
 /// Example: `{plan_id: "9f1c…", node_id: 1, view_state_key:
-/// "{\"definition_id\":\"5597…\",\"state_format_version\":2,\"window\":{\"tumbling\":{\"width_ms\":5000}},…}",
+/// "{\"definition_id\":\"5597…\",\"state_format_version\":3,\"window\":{\"tumbling\":{\"width_ms\":5000}},…}",
 /// view_selection: "[{\"columns\":[]}]"}`.
 #[derive(
     Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
