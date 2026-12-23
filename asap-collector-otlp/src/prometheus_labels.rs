@@ -152,6 +152,20 @@ impl ResourceLabels {
     }
 }
 
+/// The resource attributes a list of names promotes, as a command line
+/// gives them (for example `--otlp-promote-resource-attributes`): each name
+/// trimmed, empty ones left out. A collector-views file's
+/// `promote_resource_attributes` and every receiver that labels the
+/// collector's OTLP read such a list through this one rule, so the
+/// collector and the receiver promote the same attributes.
+pub fn promoted_resource_attributes(names: &[String]) -> Vec<String> {
+    names
+        .iter()
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
 /// An OTLP attribute name as a Prometheus label name, following Prometheus' OTLP
 /// receiver's default escaping (`otlptranslator.LabelNamer` with UTF-8
 /// names off, `label_name_underscore_sanitization: true` and
@@ -264,6 +278,15 @@ mod tests {
     }
 
     /// Every case of the golden table.
+    #[test]
+    fn promoted_resource_attributes_are_trimmed_without_empty_names() {
+        let names = [" deployment.environment ", "", "  ", "host.name"].map(String::from);
+        assert_eq!(
+            promoted_resource_attributes(&names),
+            ["deployment.environment", "host.name"]
+        );
+    }
+
     #[test]
     fn series_labels_match_the_golden_table() {
         let table: Table = serde_json::from_str(GOLDEN_OTLP_PROMETHEUS_LABELS).unwrap();
