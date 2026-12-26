@@ -1,5 +1,5 @@
 //! Builds the states of an installed plan's collector views on
-//! ASAPPlanner's executor.
+//! ASAPQuery's executor (`asap-executor`).
 //!
 //! Views of one source metric, tumbling width, retention and accepted-values key
 //! form a refresh group; each open window `(end - width, end]` of a group is one

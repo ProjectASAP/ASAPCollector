@@ -17,7 +17,7 @@ thiserror = "1"
 # header, OTLP -> Prometheus labels), owned by ASAPQuery
 # (crates/core/data-plane/asap-collector-contract). Same revision as
 # `asap-types` and `asap-executor` below, so Cargo builds one `asap-types`.
-asap-collector-contract = { git = "https://github.com/ProjectASAP/ASAPQuery", rev = "e717e2900ea33d9a1141bf80231b73dbbd1368fd", package = "asap-collector-contract", optional = true }
+asap-collector-contract = { git = "https://github.com/ProjectASAP/ASAPQuery", rev = "bd16f4aa764f844e0de9ac9287097d77d43de805", package = "asap-collector-contract", optional = true }
 
 # Apache Arrow is only pulled in by the OTAP codec. Consumers on the
 # row-oriented data model never touch Arrow, so the `otap` feature is
@@ -63,12 +63,12 @@ tokio = { version = "1", features = ["sync", "rt", "time", "net"], optional = tr
 # ASAPQuery, for the `otap` modules (capabilities as `SourceCapabilities`,
 # collector views); `asap-collector-contract` builds it anyway. Its
 # asap_sketchlib is the rev pinned above.
-asap-types = { git = "https://github.com/ProjectASAP/ASAPQuery", rev = "e717e2900ea33d9a1141bf80231b73dbbd1368fd", package = "asap-types", optional = true }
+asap-types = { git = "https://github.com/ProjectASAP/ASAPQuery", rev = "bd16f4aa764f844e0de9ac9287097d77d43de805", package = "asap-types", optional = true }
 # The planner's executor from ASAPQuery at the same revision, which builds the collector
 # views' states (`otap::view_executor`). It adds no crate beyond those above:
 # its Arrow is the 58.x the OTAP crates resolve, its asap_sketchlib the rev
 # pinned above.
-asap-executor = { git = "https://github.com/ProjectASAP/ASAPQuery", rev = "e717e2900ea33d9a1141bf80231b73dbbd1368fd", package = "asap-executor", optional = true }
+asap-executor = { git = "https://github.com/ProjectASAP/ASAPQuery", rev = "bd16f4aa764f844e0de9ac9287097d77d43de805", package = "asap-executor", optional = true }
 futures = { version = "0.3", optional = true }
 # A fast hasher for the collector views' per-point series lookup.
 ahash = { version = "0.8", optional = true }

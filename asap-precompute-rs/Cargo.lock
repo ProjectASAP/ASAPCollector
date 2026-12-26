@@ -350,7 +350,7 @@ dependencies = [
 [[package]]
 name = "asap-collector-contract"
 version = "0.1.0"
-source = "git+https://github.com/ProjectASAP/ASAPQuery?rev=e717e2900ea33d9a1141bf80231b73dbbd1368fd#e717e2900ea33d9a1141bf80231b73dbbd1368fd"
+source = "git+https://github.com/ProjectASAP/ASAPQuery?rev=bd16f4aa764f844e0de9ac9287097d77d43de805#bd16f4aa764f844e0de9ac9287097d77d43de805"
 dependencies = [
  "asap-types",
  "serde",
@@ -360,7 +360,7 @@ dependencies = [
 [[package]]
 name = "asap-executor"
 version = "0.1.0"
-source = "git+https://github.com/ProjectASAP/ASAPQuery?rev=e717e2900ea33d9a1141bf80231b73dbbd1368fd#e717e2900ea33d9a1141bf80231b73dbbd1368fd"
+source = "git+https://github.com/ProjectASAP/ASAPQuery?rev=bd16f4aa764f844e0de9ac9287097d77d43de805#bd16f4aa764f844e0de9ac9287097d77d43de805"
 dependencies = [
  "ahash 0.8.12",
  "arrow",
@@ -410,7 +410,7 @@ dependencies = [
 [[package]]
 name = "asap-types"
 version = "0.1.0"
-source = "git+https://github.com/ProjectASAP/ASAPQuery?rev=e717e2900ea33d9a1141bf80231b73dbbd1368fd#e717e2900ea33d9a1141bf80231b73dbbd1368fd"
+source = "git+https://github.com/ProjectASAP/ASAPQuery?rev=bd16f4aa764f844e0de9ac9287097d77d43de805#bd16f4aa764f844e0de9ac9287097d77d43de805"
 dependencies = [
  "asap_sketchlib",
  "serde",

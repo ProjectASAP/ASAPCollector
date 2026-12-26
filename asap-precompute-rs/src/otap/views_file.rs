@@ -1,6 +1,6 @@
 //! Loads the control plane's `collector-views.json`
 //! ([`asap_collector_contract::views_file::CollectorViewsFile`], the collector sub-DAG
-//! of an installed plan in ASAPPlanner's serde) and checks it against
+//! of an installed plan in ASAPQuery's `asap-types` serde) and checks it against
 //! [`super::capabilities::collector_capabilities`], naming the node and
 //! field that fails. Each root must be a `SummaryTumblingWindowChain`
 //! reading a `TimeSeries` `Scan` through label `Filter`s only.

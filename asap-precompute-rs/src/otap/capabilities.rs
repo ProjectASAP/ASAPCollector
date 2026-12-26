@@ -1,4 +1,4 @@
-//! What the collector can run, in ASAPPlanner's vocabulary: the JSON
+//! What the collector can run, in the planner's vocabulary (ASAPQuery's `asap-types`): the JSON
 //! `asap-collector --print-capabilities` prints, in the format of
 //! `asap_types::deployment_capabilities::source`. A control plane reads it to
 //! decide which nodes of an installed plan run on the collector.
