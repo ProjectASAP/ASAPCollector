@@ -1,5 +1,5 @@
 //! `urn:asap:processor:collector_views`: builds the states of an installed
-//! plan's collector views on ASAPPlanner's executor
+//! plan's collector views on ASAPQuery's executor (`asap-executor`)
 //! ([`super::view_executor`]) and sends them as OTLP metrics, each a Summary
 //! point with the framed state in `asap.state`, the series' Resource,
 //! Scope and attributes, and the view identity as metric metadata

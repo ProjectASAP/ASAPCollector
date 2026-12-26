@@ -17,6 +17,35 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The collector builds ASAPQuery's asap-types, asap-executor and
+  # asap-collector-contract at one pinned revision. That revision must be on
+  # ASAPQuery's main: a commit that exists only on a branch can be rebased
+  # away, and a pin to it would stop building. Fails unless every pin names
+  # one revision that main contains (compare status `identical` or `behind`).
+  asapquery-pin:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: The ASAPQuery pin is on ASAPQuery main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          revs=$(grep -o 'github.com/ProjectASAP/ASAPQuery", rev = "[0-9a-f]*"' asap-precompute-rs/Cargo.toml \
+            | sed 's/.*rev = "\([0-9a-f]*\)"/\1/' | sort -u)
+          if [ "$(printf '%s\n' "$revs" | grep -c .)" -ne 1 ]; then
+            echo "asap-precompute-rs/Cargo.toml must pin one ASAPQuery revision, found: ${revs:-none}" >&2
+            exit 1
+          fi
+          status=$(gh api "repos/ProjectASAP/ASAPQuery/compare/main...$revs" --jq .status)
+          echo "ASAPQuery $revs vs main: $status"
+          case "$status" in
+            identical | behind) ;;
+            *)
+              echo "ASAPQuery revision $revs is not on main ($status): pin a commit of ASAPQuery main" >&2
+              exit 1
+              ;;
+          esac
+
   checks:
     runs-on: ubuntu-24.04
     defaults:
@@ -33,20 +62,8 @@ jobs:
         with:
           workspaces: asap-precompute-rs
       - run: cargo fmt --check
-      - run: cargo clippy --all-targets --features otap-engine,stream-benchmark -- -D warnings
-      - run: cargo test --features otap-engine,stream-benchmark
-      - name: asap-collector-contract
-        working-directory: asap-collector-contract
-        run: |
-          cargo fmt --check
-          cargo clippy --all-targets -- -D warnings
-          cargo test
-      - name: asap-collector-otlp
-        working-directory: asap-collector-otlp
-        run: |
-          cargo fmt --check
-          cargo clippy --all-targets -- -D warnings
-          cargo test
+      - run: cargo clippy --locked --all-targets --features otap-engine,stream-benchmark -- -D warnings
+      - run: cargo test --locked --features otap-engine,stream-benchmark
 
   acceptance:
     needs: checks

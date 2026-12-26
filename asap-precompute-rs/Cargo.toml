@@ -7,15 +7,17 @@ license = "MIT"
 
 # asap_sketchlib is a public dependency.
 [dependencies]
-# The rev ASAPPlanner's workspace pins (see `asap-types` below), so Cargo
+# The rev ASAPQuery's workspace pins (see `asap-types` below), so Cargo
 # builds one asap_sketchlib for both.
 asap_sketchlib = { git = "https://github.com/ProjectASAP/asap_sketchlib", rev = "c5f786637766461532d5ee310436cae8bb61d152" }
 serde = { version = "1", features = ["derive", "rc"] }
 thiserror = "1"
-# The wire contract with the backend that ingests collector view states:
-# sequence frame, view metadata keys, `collector-views.json`, capabilities,
-# exact state header, OTLP -> Prometheus labels.
-asap-collector-contract = { path = "../asap-collector-contract", optional = true }
+# The wire contract with the data plane that ingests collector view states
+# (sequence frame, view metadata keys, `collector-views.json`, exact state
+# header, OTLP -> Prometheus labels), owned by ASAPQuery
+# (crates/core/data-plane/asap-collector-contract). Same revision as
+# `asap-types` and `asap-executor` below, so Cargo builds one `asap-types`.
+asap-collector-contract = { git = "https://github.com/ProjectASAP/ASAPQuery", rev = "bd16f4aa764f844e0de9ac9287097d77d43de805", package = "asap-collector-contract", optional = true }
 
 # Apache Arrow is only pulled in by the OTAP codec. Consumers on the
 # row-oriented data model never touch Arrow, so the `otap` feature is
@@ -57,15 +59,16 @@ humantime-serde = { version = "1", optional = true }
 serde_json = { version = "1", optional = true }
 libc = { version = "0.2", optional = true }
 tokio = { version = "1", features = ["sync", "rt", "time", "net"], optional = true }
-# ASAPPlanner's shared types only (no planner, executor or solver), for the
-# `otap` modules (capabilities, collector views); `asap-collector-contract`
-# builds it anyway. Its asap_sketchlib is the rev pinned above.
-asap-types = { git = "https://github.com/ProjectASAP/ASAPPlanner", rev = "d0f9bb1a6d6f353df1db152a3a0387504996801b", package = "asap-types", optional = true }
-# ASAPPlanner's executor at the same revision, which builds the collector
+# The planner's shared types only (no planner, executor or solver), from
+# ASAPQuery, for the `otap` modules (capabilities as `SourceCapabilities`,
+# collector views); `asap-collector-contract` builds it anyway. Its
+# asap_sketchlib is the rev pinned above.
+asap-types = { git = "https://github.com/ProjectASAP/ASAPQuery", rev = "bd16f4aa764f844e0de9ac9287097d77d43de805", package = "asap-types", optional = true }
+# The planner's executor from ASAPQuery at the same revision, which builds the collector
 # views' states (`otap::view_executor`). It adds no crate beyond those above:
 # its Arrow is the 58.x the OTAP crates resolve, its asap_sketchlib the rev
 # pinned above.
-asap-executor = { git = "https://github.com/ProjectASAP/ASAPPlanner", rev = "d0f9bb1a6d6f353df1db152a3a0387504996801b", package = "asap-executor", optional = true }
+asap-executor = { git = "https://github.com/ProjectASAP/ASAPQuery", rev = "bd16f4aa764f844e0de9ac9287097d77d43de805", package = "asap-executor", optional = true }
 futures = { version = "0.3", optional = true }
 # A fast hasher for the collector views' per-point series lookup.
 ahash = { version = "0.8", optional = true }

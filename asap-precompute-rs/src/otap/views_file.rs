@@ -1,6 +1,6 @@
 //! Loads the control plane's `collector-views.json`
 //! ([`asap_collector_contract::views_file::CollectorViewsFile`], the collector sub-DAG
-//! of an installed plan in ASAPPlanner's serde) and checks it against
+//! of an installed plan in ASAPQuery's `asap-types` serde) and checks it against
 //! [`super::capabilities::collector_capabilities`], naming the node and
 //! field that fails. Each root must be a `SummaryTumblingWindowChain`
 //! reading a `TimeSeries` `Scan` through label `Filter`s only.
@@ -27,18 +27,16 @@ use serde::Deserialize;
 use super::capabilities::{collector_capabilities, variant_name};
 use super::config::{SketchTypeSpec, SKETCH_TYPES};
 use crate::envelope::ViewIdentity;
-use asap_collector_contract::capabilities::{
-    CollectorCapabilities, OperatorCapability, ReductionKind, SourceKind, SummaryInputKind,
-};
 use asap_collector_contract::metadata::view_metric_name;
 use asap_collector_contract::view_match::ViewMatchKey;
 use asap_collector_contract::views_file::CollectorViewsFile;
+use asap_types::deployment_capabilities::source::{
+    OperatorCapability, ReductionKind, SourceCapabilities, SourceKind, SummaryInputKind,
+};
 
-/// The `INSTALLABLE_PLAN_WIRE_VERSION` of the ASAPPlanner revision whose
-/// `asap-types` this crate pins (`Cargo.toml`); bump the two together. The
-/// constant lives in the `asap-planner` crate, which the collector does not
-/// build.
-pub const INSTALLABLE_PLAN_WIRE_VERSION: u32 = 19;
+/// The plan wire version of the `asap-types` this crate pins (`Cargo.toml`):
+/// a collector-views file written with another is refused.
+pub use asap_types::plan::INSTALLABLE_PLAN_WIRE_VERSION;
 
 /// One checked collector view, in the planner's terms: what a window state
 /// of the collector must build, one state per series.
@@ -219,7 +217,7 @@ pub fn parse(text: &str) -> Result<CollectorViews, CollectorViewsError> {
 fn leaf_view(
     nodes: &HashMap<PhysicalASAPNodeId, &PhysicalASAPDAGNode>,
     chain: &PhysicalASAPDAGNode,
-    capabilities: &CollectorCapabilities,
+    capabilities: &SourceCapabilities,
     identity: ViewIdentity,
     retention_ms: u64,
 ) -> Result<CollectorView, CollectorViewsError> {
@@ -334,7 +332,7 @@ fn leaf_view(
 /// `node`'s operator entry in the capabilities.
 fn operator_capability<'c>(
     node: &PhysicalASAPDAGNode,
-    capabilities: &'c CollectorCapabilities,
+    capabilities: &'c SourceCapabilities,
 ) -> Result<&'c OperatorCapability, CollectorViewsError> {
     let kind = OperatorKind::of(&node.payload);
     capabilities.operator(kind).ok_or_else(|| {
@@ -352,7 +350,7 @@ fn sketch(
     chain: &PhysicalASAPDAGNode,
     summary_type: &FieldDataType,
     input: &SummaryUpdate,
-    capabilities: &CollectorCapabilities,
+    capabilities: &SourceCapabilities,
 ) -> Result<SketchAlgorithm, CollectorViewsError> {
     let id = chain.id;
     let FieldDataType::Sketch(algorithm) = summary_type else {
@@ -454,7 +452,7 @@ fn exact(
     chain: &PhysicalASAPDAGNode,
     kind: ExactKind,
     input: &SummaryUpdate,
-    capabilities: &CollectorCapabilities,
+    capabilities: &SourceCapabilities,
 ) -> Result<(), CollectorViewsError> {
     let id = chain.id;
     if !capabilities.exact_accumulators.contains(&kind) {
@@ -512,7 +510,7 @@ fn check_label_predicates(
     field: &str,
     pred: &Predicate<PhysicalASAPNodeId>,
     schema: &Schema,
-    capabilities: &CollectorCapabilities,
+    capabilities: &SourceCapabilities,
 ) -> Result<(), CollectorViewsError> {
     let unsupported = |what: String| not_executable(node, field, what);
     let mut pending = vec![&pred.0];

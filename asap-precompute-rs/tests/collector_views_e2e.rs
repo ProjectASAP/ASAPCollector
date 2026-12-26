@@ -2,7 +2,7 @@
 
 //! OTLP in, OTLP out: `collector_views` inside a real OTAP `RuntimePipeline`
 //! built from YAML, running the q01 fixture's view (DDSketch α 0.05 per
-//! series, 5 s windows over `data`) on ASAPPlanner's executor.
+//! series, 5 s windows over `data`) on ASAPQuery's executor (`asap-executor`).
 
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};

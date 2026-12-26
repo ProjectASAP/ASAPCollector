@@ -350,21 +350,17 @@ dependencies = [
 [[package]]
 name = "asap-collector-contract"
 version = "0.1.0"
+source = "git+https://github.com/ProjectASAP/ASAPQuery?rev=bd16f4aa764f844e0de9ac9287097d77d43de805#bd16f4aa764f844e0de9ac9287097d77d43de805"
 dependencies = [
- "asap-collector-otlp",
  "asap-types",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "asap-collector-otlp"
-version = "0.1.0"
-
-[[package]]
 name = "asap-executor"
 version = "0.1.0"
-source = "git+https://github.com/ProjectASAP/ASAPPlanner?rev=d0f9bb1a6d6f353df1db152a3a0387504996801b#d0f9bb1a6d6f353df1db152a3a0387504996801b"
+source = "git+https://github.com/ProjectASAP/ASAPQuery?rev=bd16f4aa764f844e0de9ac9287097d77d43de805#bd16f4aa764f844e0de9ac9287097d77d43de805"
 dependencies = [
  "ahash 0.8.12",
  "arrow",
@@ -414,7 +410,7 @@ dependencies = [
 [[package]]
 name = "asap-types"
 version = "0.1.0"
-source = "git+https://github.com/ProjectASAP/ASAPPlanner?rev=d0f9bb1a6d6f353df1db152a3a0387504996801b#d0f9bb1a6d6f353df1db152a3a0387504996801b"
+source = "git+https://github.com/ProjectASAP/ASAPQuery?rev=bd16f4aa764f844e0de9ac9287097d77d43de805#bd16f4aa764f844e0de9ac9287097d77d43de805"
 dependencies = [
  "asap_sketchlib",
  "serde",

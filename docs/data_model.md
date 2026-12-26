@@ -338,12 +338,12 @@ Same `series_id`, same window bounds each flush — only `envelope` (or
 `value`) actually changes row to row; `series_id` itself is just a
 lookup key, never re-derived from `metric`/`labels`.
 
-## Collector views: ASAPPlanner's identity on the raw samples' structure
+## Collector views: the planner's identity on the raw samples' structure
 
-The control plane describes the views of an installed ASAPPlanner plan that
+The control plane describes the views of an installed ASAPQuery planner plan that
 it assigns to the collector in `collector-views.json` (loaded and checked by
 `otap::views_file`). The `collector_views` processor builds the views'
-states on ASAPPlanner's executor (`otap::view_executor`), and `raw_forward`
+states on ASAPQuery's executor (`asap-executor`, used by `otap::view_executor`), and `raw_forward`
 drops the metrics only views read. A view's state uses the received samples'
 OTAP structure, not the `sketch.*` carrier above:
 
@@ -391,12 +391,12 @@ state (`otlp-body.pb`).
 
 - **Refresh groups.** Views of one source metric, tumbling width, retention and
   accepted-values key form a refresh group. Each open window `(end - width, end]` of a
-  group is one ASAPPlanner executor ingestion run over a stream `DataStore`;
+  group is one ASAPQuery executor ingestion run over a stream `DataStore`;
   every received batch of points becomes one Arrow batch per `Scan` schema,
   sent to each open run it falls in. The executor re-applies the window
   bounds and the views' label predicates.
 - **Series.** A metric's series is its Prometheus label set
-  (`asap_collector_otlp::prometheus_labels`: `service.name` is `job`,
+  (`asap_collector_contract::prometheus_labels`: `service.name` is `job`,
   `http.method` is `http_method`, an int, double, bool or bytes value is its
   text (`200`, `1.5`, `true`, `[1, 2]`), an empty attribute is no label, a
   resource attribute is no label unless `collector-views.json`'s
