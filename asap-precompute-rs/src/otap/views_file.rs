@@ -31,7 +31,7 @@ use asap_collector_contract::metadata::view_metric_name;
 use asap_collector_contract::view_match::ViewMatchKey;
 use asap_collector_contract::views_file::CollectorViewsFile;
 use asap_types::deployment_capabilities::source::{
-    OperatorCapability, ReductionKind, SourceCapabilities, SourceKind, SummaryInputKind,
+    OperatorCapability, ReductionKind, SourceCapabilities, ScanSourceKind, SummaryInputKind,
 };
 
 /// The plan wire version of the `asap-types` this crate pins (`Cargo.toml`):
@@ -286,7 +286,7 @@ fn leaf_view(
                 predicates,
                 schema,
             }) => {
-                let source_kind = SourceKind::of(source);
+                let source_kind = ScanSourceKind::of(source);
                 if !operator.sources.contains(&source_kind) {
                     return Err(not_executable(
                         node.id,

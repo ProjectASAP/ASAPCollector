@@ -22,8 +22,9 @@
 //! - `window_close_delay_ms`: [`WINDOW_CLOSE_DELAY`].
 
 use asap_types::deployment_capabilities::source::{
-    ExecutorCapabilities, OperatorCapability, PartitionedBy, Placement, ReductionKind,
-    SourceCapabilities, SourceKind, SourceSummary, SummaryInputKind, SOURCE_CAPABILITIES_VERSION,
+    OperatorCapability, PartitionedBy, Placement, ReductionKind, ScanSourceKind,
+    SourceCapabilities, SourceExecutorCapabilities, SourceSummary, SummaryInputKind,
+    SOURCE_CAPABILITIES_VERSION,
 };
 use asap_types::deployment_capabilities::{
     CounterSemanticsSupport, DeploymentCapabilities, SupportedSummary,
@@ -81,7 +82,7 @@ pub fn collector_capabilities() -> SourceCapabilities {
     };
     SourceCapabilities {
         capabilities_version: SOURCE_CAPABILITIES_VERSION,
-        executor: ExecutorCapabilities {
+        executor: SourceExecutorCapabilities {
             supported_summaries,
             rest,
         },
@@ -95,7 +96,7 @@ pub fn collector_capabilities() -> SourceCapabilities {
         operators: vec![
             OperatorCapability {
                 kind: OperatorKind::Scan,
-                sources: vec![SourceKind::TimeSeries],
+                sources: vec![ScanSourceKind::TimeSeries],
                 reductions: Vec::new(),
             },
             OperatorCapability {
