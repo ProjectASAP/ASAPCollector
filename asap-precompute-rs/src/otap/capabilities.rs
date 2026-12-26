@@ -1,6 +1,6 @@
 //! What the collector can run, in ASAPPlanner's vocabulary: the JSON
 //! `asap-collector --print-capabilities` prints, in the format of
-//! `asap_collector_contract::capabilities`. A control plane reads it to
+//! `asap_types::deployment_capabilities::source`. A control plane reads it to
 //! decide which nodes of an installed plan run on the collector.
 //!
 //! What the collector states, field by field:
@@ -21,9 +21,9 @@
 //! - `placement`: every sample of a series reaches one collector instance.
 //! - `window_close_delay_ms`: [`WINDOW_CLOSE_DELAY`].
 
-use asap_collector_contract::capabilities::{
-    CollectorCapabilities, CollectorSummary, ExecutorCapabilities, OperatorCapability,
-    PartitionedBy, Placement, ReductionKind, SourceKind, SummaryInputKind, CAPABILITIES_VERSION,
+use asap_types::deployment_capabilities::source::{
+    ExecutorCapabilities, OperatorCapability, PartitionedBy, Placement, ReductionKind,
+    SourceCapabilities, SourceKind, SourceSummary, SummaryInputKind, SOURCE_CAPABILITIES_VERSION,
 };
 use asap_types::deployment_capabilities::{
     CounterSemanticsSupport, DeploymentCapabilities, SupportedSummary,
@@ -47,13 +47,13 @@ pub(crate) fn variant_name<T: Serialize>(value: &T) -> String {
 }
 
 /// The collector's capabilities.
-pub fn collector_capabilities() -> CollectorCapabilities {
+pub fn collector_capabilities() -> SourceCapabilities {
     // A collector view builds a sketch over the sample value only
     // (`views_file` refuses a label-input chain).
     let supported_summaries = SKETCH_TYPES
         .iter()
         .filter(|spec| spec.input == SummaryInputKind::Value)
-        .map(|spec| CollectorSummary {
+        .map(|spec| SourceSummary {
             summary: SupportedSummary {
                 summary_type: spec.algorithm,
                 // The collector reads no value from a sketch yet.
@@ -79,8 +79,8 @@ pub fn collector_capabilities() -> CollectorCapabilities {
         },
         ..Default::default()
     };
-    CollectorCapabilities {
-        capabilities_version: CAPABILITIES_VERSION,
+    SourceCapabilities {
+        capabilities_version: SOURCE_CAPABILITIES_VERSION,
         executor: ExecutorCapabilities {
             supported_summaries,
             rest,
@@ -168,7 +168,7 @@ mod tests {
     /// value it was printed from.
     #[test]
     fn output_reads_back_into_the_contract_type() {
-        let loaded = CollectorCapabilities::from_json(&capabilities_json()).unwrap();
+        let loaded = SourceCapabilities::from_json(&capabilities_json()).unwrap();
         assert_eq!(loaded, collector_capabilities());
         assert_eq!(loaded.window_close_delay_ms, 6000);
     }

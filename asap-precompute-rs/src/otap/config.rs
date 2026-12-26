@@ -25,8 +25,8 @@ use crate::sketches::{
     CountSketchWrapper, DDSketchObserver, DDSketchWrapper, HLLObserver, HLLWrapper, KLLObserver,
     KLLWrapper,
 };
-use asap_collector_contract::capabilities::{ParameterRange, SummaryInputKind};
 use asap_sketchlib::SketchAlgorithm;
+use asap_types::deployment_capabilities::source::{ParameterRange, SummaryInputKind};
 
 // -- Sketch-type spellings accepted in the plugin's TOML
 // -- `sketch_type` field. The strings are case-insensitively matched
