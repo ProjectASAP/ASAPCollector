@@ -344,8 +344,18 @@ The control plane describes the views of an installed ASAPQuery planner plan tha
 it assigns to the collector in `collector-views.json` (loaded and checked by
 `otap::views_file`). The `collector_views` processor builds the views'
 states on ASAPQuery's executor (`asap-executor`, used by `otap::view_executor`), and `raw_forward`
-drops the metrics only views read. A view's state uses the received samples'
-OTAP structure, not the `sketch.*` carrier above:
+drops the metrics only views read.
+
+When the planner pushes no node of a plan to the collector, the file's `dag`
+is empty (no nodes, edges or roots) and every metric is marked `true` in
+`backend_reads_raw`: the collector starts, `collector_views` builds no state
+and `raw_forward` forwards every sample. The loader checks the file with the
+contract's `CollectorViewsFile::materialized_views`, which also refuses a
+file that marks a metric `false` when no `Scan` of `dag` reads it, since its
+samples would be dropped with no view building them.
+
+A view's state uses the received samples' OTAP structure, not the `sketch.*`
+carrier above:
 
 | Tier | Raw sample | Collector view state |
 |---|---|---|

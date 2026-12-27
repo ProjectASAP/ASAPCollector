@@ -15,7 +15,7 @@ use asap_types::ir::operator::OperatorKind;
 use asap_types::ir::scalar::{ColumnRef, CompareOpKind, ScalarValue};
 use asap_types::ir::schema::{DataType, FieldDataType, Schema};
 use asap_types::ir::{ASAPOp, ExprSemantics, NonASAPOp, Operator, Predicate, ScalarExpr};
-use asap_types::plan::materialized_view::{InstallableDagError, ViewRetention};
+use asap_types::plan::materialized_view::ViewRetention;
 use asap_types::plan::physical_asap_dag::{
     PhysicalASAPDAG, PhysicalASAPDAGNode, PhysicalASAPNodeId,
 };
@@ -29,9 +29,9 @@ use super::config::{SketchTypeSpec, SKETCH_TYPES};
 use crate::envelope::ViewIdentity;
 use asap_collector_contract::metadata::view_metric_name;
 use asap_collector_contract::view_match::ViewMatchKey;
-use asap_collector_contract::views_file::CollectorViewsFile;
+use asap_collector_contract::views_file::{CollectorViewsFile, CollectorViewsFileError};
 use asap_types::deployment_capabilities::source::{
-    OperatorCapability, ReductionKind, SourceCapabilities, ScanSourceKind, SummaryInputKind,
+    OperatorCapability, ReductionKind, ScanSourceKind, SourceCapabilities, SummaryInputKind,
 };
 
 /// The plan wire version of the `asap-types` this crate pins (`Cargo.toml`):
@@ -109,9 +109,11 @@ pub enum CollectorViewsError {
         /// [`INSTALLABLE_PLAN_WIRE_VERSION`].
         expected: u32,
     },
-    /// The sub-DAG is not a valid installable DAG.
+    /// The file fails the contract's check
+    /// ([`CollectorViewsFile::materialized_views`]): the sub-DAG is not a
+    /// valid installable DAG, or a metric is dropped that no view reads.
     #[error("collector_views: {0}")]
-    InvalidDag(#[from] InstallableDagError),
+    File(#[from] CollectorViewsFileError),
     /// A root of the sub-DAG is not a materialized view of it.
     #[error("collector_views: root {node} is not a materialized view of the sub-DAG")]
     RootNotAView {
@@ -170,21 +172,10 @@ pub fn parse(text: &str) -> Result<CollectorViews, CollectorViewsError> {
         });
     }
     let file: CollectorViewsFile = serde_json::from_str(text)?;
-    let PhysicalASAPDAG {
-        nodes,
-        edges,
-        roots,
-        scalar_roots,
-    } = &file.dag;
-    // An empty sub-DAG: the planner pushed nothing to the collector, which
-    // then builds no view. Otherwise validates the DAG; each view's key
-    // depends only on its node.
-    let materialized =
-        if nodes.is_empty() && edges.is_empty() && roots.is_empty() && scalar_roots.is_empty() {
-            Vec::new()
-        } else {
-            file.dag.materialized_views()?
-        };
+    // The contract's check: an empty sub-DAG (the planner pushed nothing to
+    // the collector) has no views; otherwise validates the DAG. Each view's
+    // key depends only on its node.
+    let materialized = file.materialized_views()?;
     let nodes: HashMap<PhysicalASAPNodeId, &PhysicalASAPDAGNode> =
         file.dag.nodes.iter().map(|node| (node.id, node)).collect();
     let capabilities = collector_capabilities();
@@ -678,13 +669,39 @@ mod tests {
         assert!(!loaded.drops_raw("data"));
     }
 
+    /// An empty sub-DAG that still marks `data` dropped would lose `data`'s
+    /// samples (no view builds them): refused.
+    #[test]
+    fn an_empty_dag_that_drops_a_metric_is_refused() {
+        let text = q01_with(|file| {
+            file["dag"] = serde_json::json!({
+                "nodes": [], "edges": [], "roots": [], "scalar_roots": []
+            });
+        });
+        assert!(
+            matches!(
+                parse(&text),
+                Err(CollectorViewsError::File(
+                    CollectorViewsFileError::RawDroppedWithoutView { ref metric }
+                )) if metric == "data"
+            ),
+            "{:?}",
+            parse(&text)
+        );
+    }
+
     /// A sub-DAG with nodes but no roots is not what the planner writes: it
     /// is still refused.
     #[test]
     fn nodes_without_roots_are_refused() {
         let text = q01_with(|file| file["dag"]["roots"] = serde_json::json!([]));
         assert!(
-            matches!(parse(&text), Err(CollectorViewsError::InvalidDag(_))),
+            matches!(
+                parse(&text),
+                Err(CollectorViewsError::File(
+                    CollectorViewsFileError::InvalidDag(_)
+                ))
+            ),
             "{:?}",
             parse(&text)
         );
@@ -787,7 +804,9 @@ mod tests {
         let text = q01_with(|f| f["dag"]["roots"] = serde_json::json!([7]));
         assert!(matches!(
             parse(&text),
-            Err(CollectorViewsError::InvalidDag(_))
+            Err(CollectorViewsError::File(
+                CollectorViewsFileError::InvalidDag(_)
+            ))
         ));
     }
 

@@ -402,29 +402,25 @@ pub(crate) mod tests {
         out
     }
 
-    /// The processor starts with a collector-views file whose sub-DAG is
-    /// empty (the planner pushed nothing to the collector): it acknowledges
-    /// q01's samples and sends no state.
+    /// The collector-views file ASAPQuery's `asapdb-cli plan` writes for
+    /// `planner-layering-example1` with raw data kept: the planner pushes
+    /// none of its nodes to the collector, so `dag` is empty and every metric
+    /// is read raw (a copy of ASAPQuery's corpus golden file).
+    pub(crate) const NOTHING_PUSHED_FIXTURE: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/collector-views/nothing-pushed/collector-views.json"
+    );
+
+    /// The processor starts with [`NOTHING_PUSHED_FIXTURE`]: it acknowledges
+    /// samples and sends no state.
     #[test]
     fn starts_with_an_empty_dag_and_sends_nothing() {
-        let mut file: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(FIXTURE).unwrap()).unwrap();
-        file["dag"] = serde_json::json!({
-            "nodes": [], "edges": [], "roots": [], "scalar_roots": []
-        });
-        let path = std::env::temp_dir().join(format!(
-            "collector-views-empty-dag-{}.json",
-            std::process::id()
-        ));
-        std::fs::write(&path, file.to_string()).unwrap();
         let runtime = TestRuntime::new();
         let pipeline_ctx = ControllerContext::new(runtime.metrics_registry())
             .pipeline_context_with("grp".into(), "pipeline".into(), 0, 1, 0);
         let mut node_config = NodeUserConfig::new_processor_config(COLLECTOR_VIEWS_URN);
-        node_config.config = serde_json::json!({ "collector_views": path });
-        let processor = create(&pipeline_ctx, &node_config);
-        std::fs::remove_file(&path).unwrap();
-        let processor = processor.expect("an empty sub-DAG loads");
+        node_config.config = serde_json::json!({ "collector_views": NOTHING_PUSHED_FIXTURE });
+        let processor = create(&pipeline_ctx, &node_config).expect("an empty sub-DAG loads");
         assert!(processor.node_ids.is_empty());
         let processor = ProcessorWrapper::local(
             processor,
@@ -445,6 +441,32 @@ pub(crate) mod tests {
                 assert!(ctx.drain_pdata().await.is_empty());
             })
             .validate(|_| async {});
+    }
+
+    /// [`NOTHING_PUSHED_FIXTURE`] edited to mark its metric dropped: no view
+    /// would build `http_requests_total`, so its samples would be lost. The
+    /// processor refuses to start.
+    #[test]
+    fn refuses_an_empty_dag_that_drops_a_metric() {
+        let mut file: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(NOTHING_PUSHED_FIXTURE).unwrap())
+                .unwrap();
+        file["backend_reads_raw"]["http_requests_total"] = false.into();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("collector-views.json");
+        std::fs::write(&path, file.to_string()).unwrap();
+        let runtime = TestRuntime::<OtapPdata>::new();
+        let pipeline_ctx = ControllerContext::new(runtime.metrics_registry())
+            .pipeline_context_with("grp".into(), "pipeline".into(), 0, 1, 0);
+        let mut node_config = NodeUserConfig::new_processor_config(COLLECTOR_VIEWS_URN);
+        node_config.config = serde_json::json!({ "collector_views": path });
+        let Err(error) = create(&pipeline_ctx, &node_config) else {
+            panic!("a file dropping a metric no view reads starts");
+        };
+        assert!(
+            error.contains("http_requests_total") && error.contains("no collector view reads it"),
+            "{error}"
+        );
     }
 
     /// Three series in the window ending at T, and a NaN; then a sample of

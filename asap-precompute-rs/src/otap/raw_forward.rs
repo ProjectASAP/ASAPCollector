@@ -539,6 +539,57 @@ mod tests {
         ));
     }
 
+    /// The raw forward loads the collector-views file of a plan the planner
+    /// pushes nothing of (ASAPQuery's file for `planner-layering-example1`,
+    /// whose `dag` is empty): every message passes unchanged, the plan's
+    /// metric and any other.
+    #[test]
+    fn forwards_every_sample_when_nothing_is_pushed() {
+        use otel_arrow_dfe_engine::context::ControllerContext;
+        use otel_arrow_dfe_engine::testing::processor::TestRuntime;
+        use otel_arrow_dfe_engine::testing::test_node;
+
+        let views = load(std::path::Path::new(
+            super::super::collector_views::tests::NOTHING_PUSHED_FIXTURE,
+        ))
+        .expect("the empty file loads");
+        assert!(views.views.is_empty());
+        let runtime = TestRuntime::new();
+        let pipeline_ctx = ControllerContext::new(runtime.metrics_registry())
+            .pipeline_context_with("grp".into(), "pipeline".into(), 0, 1, 0);
+        let processor = ProcessorWrapper::local(
+            RawForward {
+                views,
+                metrics: pipeline_ctx.register_metrics::<RawForwardMetrics>(),
+            },
+            test_node(runtime.config().name.clone()),
+            Arc::new(NodeUserConfig::new_processor_config(RAW_FORWARD_URN)),
+            runtime.config(),
+        );
+        runtime
+            .set_processor(processor)
+            .run_test(move |mut ctx| async move {
+                let sent: [&[&str]; 2] =
+                    [&["http_requests_total", "other"], &["http_requests_total"]];
+                for names in sent {
+                    ctx.process(Message::PData(pdata(names))).await.unwrap();
+                }
+                let forwarded = ctx.drain_pdata().await;
+                assert_eq!(forwarded.len(), sent.len());
+                for (out, names) in forwarded.into_iter().zip(sent) {
+                    let (_, payload) = out.into_parts();
+                    let bytes: OtlpProtoBytes = payload.try_into_with_default().unwrap();
+                    let OtlpProtoMessage::Metrics(received) =
+                        OtlpProtoMessage::try_from(bytes).unwrap()
+                    else {
+                        panic!("metrics");
+                    };
+                    assert_eq!(received, data(names));
+                }
+            })
+            .validate(|_| async {});
+    }
+
     /// The processor reports the metrics it dropped: one of `data, other`,
     /// one of `data`, none of `other`.
     #[test]

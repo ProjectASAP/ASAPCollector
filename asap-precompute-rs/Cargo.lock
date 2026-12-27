@@ -350,7 +350,7 @@ dependencies = [
 [[package]]
 name = "asap-collector-contract"
 version = "0.1.0"
-source = "git+https://github.com/ProjectASAP/ASAPQuery?rev=6c6bb1865a57382edef78b0068981edc3fe8becc#6c6bb1865a57382edef78b0068981edc3fe8becc"
+source = "git+https://github.com/ProjectASAP/ASAPQuery?rev=53ae2a5df404f10c4349c0f650aef495c7ec4a54#53ae2a5df404f10c4349c0f650aef495c7ec4a54"
 dependencies = [
  "asap-types",
  "serde",
@@ -360,7 +360,7 @@ dependencies = [
 [[package]]
 name = "asap-executor"
 version = "0.1.0"
-source = "git+https://github.com/ProjectASAP/ASAPQuery?rev=6c6bb1865a57382edef78b0068981edc3fe8becc#6c6bb1865a57382edef78b0068981edc3fe8becc"
+source = "git+https://github.com/ProjectASAP/ASAPQuery?rev=53ae2a5df404f10c4349c0f650aef495c7ec4a54#53ae2a5df404f10c4349c0f650aef495c7ec4a54"
 dependencies = [
  "ahash 0.8.12",
  "arrow",
@@ -403,6 +403,7 @@ dependencies = [
  "otel-arrow-dfe-telemetry-macros",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 1.0.69",
  "tokio",
 ]
@@ -410,7 +411,7 @@ dependencies = [
 [[package]]
 name = "asap-types"
 version = "0.1.0"
-source = "git+https://github.com/ProjectASAP/ASAPQuery?rev=6c6bb1865a57382edef78b0068981edc3fe8becc#6c6bb1865a57382edef78b0068981edc3fe8becc"
+source = "git+https://github.com/ProjectASAP/ASAPQuery?rev=53ae2a5df404f10c4349c0f650aef495c7ec4a54#53ae2a5df404f10c4349c0f650aef495c7ec4a54"
 dependencies = [
  "asap_sketchlib",
  "serde",

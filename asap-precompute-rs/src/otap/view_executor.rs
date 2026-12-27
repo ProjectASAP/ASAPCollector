@@ -1476,6 +1476,8 @@ mod tests {
         file["dag"] = serde_json::json!({
             "nodes": [], "edges": [], "roots": [], "scalar_roots": []
         });
+        // No view reads `data`, so it is read raw.
+        file["backend_reads_raw"]["data"] = true.into();
         let states = build(&file.to_string(), &samples(), 7);
         assert!(states.is_empty());
     }
