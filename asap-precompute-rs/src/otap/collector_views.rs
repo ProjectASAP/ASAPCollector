@@ -402,6 +402,51 @@ pub(crate) mod tests {
         out
     }
 
+    /// The processor starts with a collector-views file whose sub-DAG is
+    /// empty (the planner pushed nothing to the collector): it acknowledges
+    /// q01's samples and sends no state.
+    #[test]
+    fn starts_with_an_empty_dag_and_sends_nothing() {
+        let mut file: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(FIXTURE).unwrap()).unwrap();
+        file["dag"] = serde_json::json!({
+            "nodes": [], "edges": [], "roots": [], "scalar_roots": []
+        });
+        let path = std::env::temp_dir().join(format!(
+            "collector-views-empty-dag-{}.json",
+            std::process::id()
+        ));
+        std::fs::write(&path, file.to_string()).unwrap();
+        let runtime = TestRuntime::new();
+        let pipeline_ctx = ControllerContext::new(runtime.metrics_registry())
+            .pipeline_context_with("grp".into(), "pipeline".into(), 0, 1, 0);
+        let mut node_config = NodeUserConfig::new_processor_config(COLLECTOR_VIEWS_URN);
+        node_config.config = serde_json::json!({ "collector_views": path });
+        let processor = create(&pipeline_ctx, &node_config);
+        std::fs::remove_file(&path).unwrap();
+        let processor = processor.expect("an empty sub-DAG loads");
+        assert!(processor.node_ids.is_empty());
+        let processor = ProcessorWrapper::local(
+            processor,
+            test_node(runtime.config().name.clone()),
+            Arc::new(node_config),
+            runtime.config(),
+        );
+        runtime
+            .set_processor(processor)
+            .run_test(move |mut ctx| async move {
+                let samples = [(0, T_MS - 1_000, 1.0), (0, T_MS + 1_000, 2.0)];
+                ctx.process(Message::PData(message(&samples)))
+                    .await
+                    .unwrap();
+                ctx.process(Message::Control(NodeControlMsg::TimerTick {}))
+                    .await
+                    .unwrap();
+                assert!(ctx.drain_pdata().await.is_empty());
+            })
+            .validate(|_| async {});
+    }
+
     /// Three series in the window ending at T, and a NaN; then a sample of
     /// the next window, which closes it (three states), a late sample of it
     /// (within q01's 60 s retention) and one of the window ending 70 s

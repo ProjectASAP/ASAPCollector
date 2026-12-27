@@ -170,8 +170,21 @@ pub fn parse(text: &str) -> Result<CollectorViews, CollectorViewsError> {
         });
     }
     let file: CollectorViewsFile = serde_json::from_str(text)?;
-    // Validates the DAG; each view's key depends only on its node.
-    let materialized = file.dag.materialized_views()?;
+    let PhysicalASAPDAG {
+        nodes,
+        edges,
+        roots,
+        scalar_roots,
+    } = &file.dag;
+    // An empty sub-DAG: the planner pushed nothing to the collector, which
+    // then builds no view. Otherwise validates the DAG; each view's key
+    // depends only on its node.
+    let materialized =
+        if nodes.is_empty() && edges.is_empty() && roots.is_empty() && scalar_roots.is_empty() {
+            Vec::new()
+        } else {
+            file.dag.materialized_views()?
+        };
     let nodes: HashMap<PhysicalASAPNodeId, &PhysicalASAPDAGNode> =
         file.dag.nodes.iter().map(|node| (node.id, node)).collect();
     let capabilities = collector_capabilities();
@@ -643,6 +656,38 @@ mod tests {
         assert_eq!(view.retention_ms, 60_000);
         assert!(loaded.drops_raw("data"));
         assert!(!loaded.drops_raw("not_in_the_plan"));
+    }
+
+    /// q01 with its sub-DAG emptied, as the planner writes it when nothing
+    /// is pushed to the collector.
+    fn q01_with_empty_dag() -> String {
+        q01_with(|file| {
+            file["dag"] = serde_json::json!({
+                "nodes": [], "edges": [], "roots": [], "scalar_roots": []
+            });
+            file["backend_reads_raw"] = serde_json::json!({"data": true});
+        })
+    }
+
+    /// An empty sub-DAG loads with no views, and the raw forward keeps
+    /// every metric.
+    #[test]
+    fn an_empty_dag_loads_with_no_views() {
+        let loaded = parse(&q01_with_empty_dag()).expect("an empty sub-DAG loads");
+        assert!(loaded.views.is_empty());
+        assert!(!loaded.drops_raw("data"));
+    }
+
+    /// A sub-DAG with nodes but no roots is not what the planner writes: it
+    /// is still refused.
+    #[test]
+    fn nodes_without_roots_are_refused() {
+        let text = q01_with(|file| file["dag"]["roots"] = serde_json::json!([]));
+        assert!(
+            matches!(parse(&text), Err(CollectorViewsError::InvalidDag(_))),
+            "{:?}",
+            parse(&text)
+        );
     }
 
     /// The contract's `views_by_match_key` finds q01's one view, node 1,

@@ -79,7 +79,8 @@ type Row = (u32, u64, f64);
 pub struct ViewExecutor {
     /// This instance's collector instance id, stamped on every state.
     instance_id: u64,
-    compiled: CompiledPhysicalDAG,
+    /// The views' compiled sub-DAG; `None` when there is no view.
+    compiled: Option<CompiledPhysicalDAG>,
     /// The views, by source metric name.
     metrics: HashMap<String, SourceMetric, ahash::RandomState>,
     pool: LocalPool,
@@ -284,6 +285,17 @@ impl ViewExecutor {
     /// [`Self::new`] with collector instance id `instance_id` (tests, and golden bytes).
     pub fn with_instance_id(views: &CollectorViews, instance_id: u64) -> Result<Self, Error> {
         let roots: Vec<u64> = views.views.iter().map(|v| v.identity.node_id).collect();
+        // No views (the planner pushed nothing to the collector): nothing
+        // to compile, and every point is ignored.
+        if roots.is_empty() {
+            return Ok(Self {
+                instance_id,
+                compiled: None,
+                metrics: HashMap::default(),
+                pool: LocalPool::new(),
+                counts: Vec::new(),
+            });
+        }
         let compiled = compile(&views.dag, &[], &roots)?;
         let promote_resource_attributes: Arc<[String]> =
             views.promote_resource_attributes.clone().into();
@@ -321,7 +333,7 @@ impl ViewExecutor {
         }
         Ok(Self {
             instance_id,
-            compiled,
+            compiled: Some(compiled),
             metrics,
             pool: LocalPool::new(),
             counts: vec![ViewSampleCounts::default(); views.views.len()],
@@ -454,13 +466,17 @@ impl ViewExecutor {
 
     /// Sends every group's taken rows to their runs.
     fn send(&mut self, emitted: &mut Emitted) {
+        // No view: no group, nothing to send.
+        let Some(compiled) = &self.compiled else {
+            return;
+        };
         for (name, metric) in &mut self.metrics {
             for group in &mut metric.groups {
                 group.send(
                     name,
                     &metric.series,
                     &mut metric.codes,
-                    &self.compiled,
+                    compiled,
                     &self.pool,
                     &mut emitted.failures,
                 );
@@ -1449,6 +1465,19 @@ mod tests {
             .filter(|((n, _, _), _)| *n == node)
             .map(|((_, series, end), s)| ((series, end), s.payload.clone()))
             .collect()
+    }
+
+    /// A collector-views file with an empty sub-DAG (the planner pushed
+    /// nothing to the collector) starts an executor that takes q01's
+    /// samples and builds no state.
+    #[test]
+    fn an_empty_dag_builds_no_state() {
+        let mut file: serde_json::Value = serde_json::from_str(Q01).unwrap();
+        file["dag"] = serde_json::json!({
+            "nodes": [], "edges": [], "roots": [], "scalar_roots": []
+        });
+        let states = build(&file.to_string(), &samples(), 7);
+        assert!(states.is_empty());
     }
 
     /// q01 (DDSketch α 0.05 per series, 5 s windows over `data`): each
