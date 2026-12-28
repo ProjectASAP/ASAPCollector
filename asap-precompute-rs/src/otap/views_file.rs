@@ -1,6 +1,6 @@
 //! Loads the control plane's `collector-views.json`
 //! ([`asap_collector_contract::views_file::CollectorViewsFile`], the collector sub-DAG
-//! of an installed plan in ASAPPlanner's serde) and checks it against
+//! of an installed plan in ASAPQuery's `asap-types` serde) and checks it against
 //! [`super::capabilities::collector_capabilities`], naming the node and
 //! field that fails. Each root must be a `SummaryTumblingWindowChain`
 //! reading a `TimeSeries` `Scan` through label `Filter`s only.
@@ -15,7 +15,7 @@ use asap_types::ir::operator::OperatorKind;
 use asap_types::ir::scalar::{ColumnRef, CompareOpKind, ScalarValue};
 use asap_types::ir::schema::{DataType, FieldDataType, Schema};
 use asap_types::ir::{ASAPOp, ExprSemantics, NonASAPOp, Operator, Predicate, ScalarExpr};
-use asap_types::plan::materialized_view::{InstallableDagError, ViewRetention};
+use asap_types::plan::materialized_view::ViewRetention;
 use asap_types::plan::physical_asap_dag::{
     PhysicalASAPDAG, PhysicalASAPDAGNode, PhysicalASAPNodeId,
 };
@@ -27,18 +27,16 @@ use serde::Deserialize;
 use super::capabilities::{collector_capabilities, variant_name};
 use super::config::{SketchTypeSpec, SKETCH_TYPES};
 use crate::envelope::ViewIdentity;
-use asap_collector_contract::capabilities::{
-    CollectorCapabilities, OperatorCapability, ReductionKind, SourceKind, SummaryInputKind,
-};
 use asap_collector_contract::metadata::view_metric_name;
 use asap_collector_contract::view_match::ViewMatchKey;
-use asap_collector_contract::views_file::CollectorViewsFile;
+use asap_collector_contract::views_file::{CollectorViewsFile, CollectorViewsFileError};
+use asap_types::deployment_capabilities::source::{
+    OperatorCapability, ReductionKind, ScanSourceKind, SourceCapabilities, SummaryInputKind,
+};
 
-/// The `INSTALLABLE_PLAN_WIRE_VERSION` of the ASAPPlanner revision whose
-/// `asap-types` this crate pins (`Cargo.toml`); bump the two together. The
-/// constant lives in the `asap-planner` crate, which the collector does not
-/// build.
-pub const INSTALLABLE_PLAN_WIRE_VERSION: u32 = 19;
+/// The plan wire version of the `asap-types` this crate pins (`Cargo.toml`):
+/// a collector-views file written with another is refused.
+pub use asap_types::plan::INSTALLABLE_PLAN_WIRE_VERSION;
 
 /// One checked collector view, in the planner's terms: what a window state
 /// of the collector must build, one state per series.
@@ -111,9 +109,12 @@ pub enum CollectorViewsError {
         /// [`INSTALLABLE_PLAN_WIRE_VERSION`].
         expected: u32,
     },
-    /// The sub-DAG is not a valid installable DAG.
+    /// The file fails the contract's check
+    /// ([`CollectorViewsFile::materialized_views`]): the sub-DAG is not a
+    /// valid installable DAG, a metric is dropped that no view reads, or
+    /// two views have one match key.
     #[error("collector_views: {0}")]
-    InvalidDag(#[from] InstallableDagError),
+    File(#[from] CollectorViewsFileError),
     /// A root of the sub-DAG is not a materialized view of it.
     #[error("collector_views: root {node} is not a materialized view of the sub-DAG")]
     RootNotAView {
@@ -172,8 +173,11 @@ pub fn parse(text: &str) -> Result<CollectorViews, CollectorViewsError> {
         });
     }
     let file: CollectorViewsFile = serde_json::from_str(text)?;
-    // Validates the DAG; each view's key depends only on its node.
-    let materialized = file.dag.materialized_views()?;
+    // The contract's check: an empty sub-DAG (the planner pushed nothing to
+    // the collector) has no views; otherwise validates the DAG. It also
+    // refuses a metric dropped that no view reads, and two views of one
+    // match key. Each view's key depends only on its node.
+    let materialized = file.materialized_views()?;
     let nodes: HashMap<PhysicalASAPNodeId, &PhysicalASAPDAGNode> =
         file.dag.nodes.iter().map(|node| (node.id, node)).collect();
     let capabilities = collector_capabilities();
@@ -219,7 +223,7 @@ pub fn parse(text: &str) -> Result<CollectorViews, CollectorViewsError> {
 fn leaf_view(
     nodes: &HashMap<PhysicalASAPNodeId, &PhysicalASAPDAGNode>,
     chain: &PhysicalASAPDAGNode,
-    capabilities: &CollectorCapabilities,
+    capabilities: &SourceCapabilities,
     identity: ViewIdentity,
     retention_ms: u64,
 ) -> Result<CollectorView, CollectorViewsError> {
@@ -288,7 +292,7 @@ fn leaf_view(
                 predicates,
                 schema,
             }) => {
-                let source_kind = SourceKind::of(source);
+                let source_kind = ScanSourceKind::of(source);
                 if !operator.sources.contains(&source_kind) {
                     return Err(not_executable(
                         node.id,
@@ -334,7 +338,7 @@ fn leaf_view(
 /// `node`'s operator entry in the capabilities.
 fn operator_capability<'c>(
     node: &PhysicalASAPDAGNode,
-    capabilities: &'c CollectorCapabilities,
+    capabilities: &'c SourceCapabilities,
 ) -> Result<&'c OperatorCapability, CollectorViewsError> {
     let kind = OperatorKind::of(&node.payload);
     capabilities.operator(kind).ok_or_else(|| {
@@ -352,7 +356,7 @@ fn sketch(
     chain: &PhysicalASAPDAGNode,
     summary_type: &FieldDataType,
     input: &SummaryUpdate,
-    capabilities: &CollectorCapabilities,
+    capabilities: &SourceCapabilities,
 ) -> Result<SketchAlgorithm, CollectorViewsError> {
     let id = chain.id;
     let FieldDataType::Sketch(algorithm) = summary_type else {
@@ -454,7 +458,7 @@ fn exact(
     chain: &PhysicalASAPDAGNode,
     kind: ExactKind,
     input: &SummaryUpdate,
-    capabilities: &CollectorCapabilities,
+    capabilities: &SourceCapabilities,
 ) -> Result<(), CollectorViewsError> {
     let id = chain.id;
     if !capabilities.exact_accumulators.contains(&kind) {
@@ -512,7 +516,7 @@ fn check_label_predicates(
     field: &str,
     pred: &Predicate<PhysicalASAPNodeId>,
     schema: &Schema,
-    capabilities: &CollectorCapabilities,
+    capabilities: &SourceCapabilities,
 ) -> Result<(), CollectorViewsError> {
     let unsupported = |what: String| not_executable(node, field, what);
     let mut pending = vec![&pred.0];
@@ -647,6 +651,91 @@ mod tests {
         assert!(!loaded.drops_raw("not_in_the_plan"));
     }
 
+    /// q01 with its sub-DAG emptied, as the planner writes it when nothing
+    /// is pushed to the collector.
+    fn q01_with_empty_dag() -> String {
+        q01_with(|file| {
+            file["dag"] = serde_json::json!({
+                "nodes": [], "edges": [], "roots": [], "scalar_roots": []
+            });
+            file["backend_reads_raw"] = serde_json::json!({"data": true});
+        })
+    }
+
+    /// An empty sub-DAG loads with no views, and the raw forward keeps
+    /// every metric.
+    #[test]
+    fn an_empty_dag_loads_with_no_views() {
+        let loaded = parse(&q01_with_empty_dag()).expect("an empty sub-DAG loads");
+        assert!(loaded.views.is_empty());
+        assert!(!loaded.drops_raw("data"));
+    }
+
+    /// An empty sub-DAG that still marks `data` dropped would lose `data`'s
+    /// samples (no view builds them): refused.
+    #[test]
+    fn an_empty_dag_that_drops_a_metric_is_refused() {
+        let text = q01_with(|file| {
+            file["dag"] = serde_json::json!({
+                "nodes": [], "edges": [], "roots": [], "scalar_roots": []
+            });
+        });
+        assert!(
+            matches!(
+                parse(&text),
+                Err(CollectorViewsError::File(
+                    CollectorViewsFileError::RawDroppedWithoutView { ref metric }
+                )) if metric == "data"
+            ),
+            "{:?}",
+            parse(&text)
+        );
+    }
+
+    /// q01 with its view twice (a second chain node 2 of the same
+    /// definition over the same `Scan`): a receiver could not tell the two
+    /// views' states apart, so the contract's check refuses the file.
+    #[test]
+    fn two_views_of_one_match_key_are_refused() {
+        let text = q01_with(|file| {
+            let dag = &mut file["dag"];
+            let mut copy = dag["nodes"][1].clone();
+            copy["id"] = 2.into();
+            dag["nodes"].as_array_mut().unwrap().push(copy);
+            let mut edge = dag["edges"][0].clone();
+            edge["consumer"] = 2.into();
+            dag["edges"].as_array_mut().unwrap().push(edge);
+            dag["roots"] = serde_json::json!([1, 2]);
+        });
+        assert!(
+            matches!(
+                parse(&text),
+                Err(CollectorViewsError::File(
+                    CollectorViewsFileError::SharedMatchKey(shared)
+                )) if (shared.first, shared.second) == (1, 2)
+            ),
+            "{:?}",
+            parse(&text)
+        );
+    }
+
+    /// A sub-DAG with nodes but no roots is not what the planner writes: it
+    /// is still refused.
+    #[test]
+    fn nodes_without_roots_are_refused() {
+        let text = q01_with(|file| file["dag"]["roots"] = serde_json::json!([]));
+        assert!(
+            matches!(
+                parse(&text),
+                Err(CollectorViewsError::File(
+                    CollectorViewsFileError::InvalidDag(_)
+                ))
+            ),
+            "{:?}",
+            parse(&text)
+        );
+    }
+
     /// The contract's `views_by_match_key` finds q01's one view, node 1,
     /// under the match key the loader stamps on its states.
     #[test]
@@ -744,7 +833,9 @@ mod tests {
         let text = q01_with(|f| f["dag"]["roots"] = serde_json::json!([7]));
         assert!(matches!(
             parse(&text),
-            Err(CollectorViewsError::InvalidDag(_))
+            Err(CollectorViewsError::File(
+                CollectorViewsFileError::InvalidDag(_)
+            ))
         ));
     }
 

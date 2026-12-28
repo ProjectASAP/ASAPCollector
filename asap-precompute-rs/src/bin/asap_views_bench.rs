@@ -1,7 +1,7 @@
 //! Cost of building a collector view's states: q01's view (DDSketch α 0.05
 //! per series, 5 s tumbling windows) over a synthetic stream, built by
 //!
-//! - `executor`: `otap::view_executor::ViewExecutor` (ASAPPlanner's
+//! - `executor`: `otap::view_executor::ViewExecutor` (ASAPQuery's
 //!   executor, as the `collector_views` processor runs it),
 //! - `sketches`: the `asap_sketches` runtime (`PrecomputeImpl` with the same
 //!   DDSketch),

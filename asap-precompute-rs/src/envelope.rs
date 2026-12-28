@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use crate::observation::{KeyValue, SourceDescriptor};
 
-/// The collector view a state belongs to, in ASAPPlanner's terms: within the
+/// The collector view a state belongs to, in the planner's terms (ASAPQuery's `asap-types`): within the
 /// installed plan `plan_id`, the view at node `node_id`, whose stored state is
 /// `view_state_key` over `view_selection` (the view's match key,
 /// `asap_collector_contract::view_match::ViewMatchKey`). The OTAP codec

@@ -60,9 +60,9 @@ HLL uses sketchlib's fixed precision-14 HyperLogLog, so it has no
 the default.
 
 `asap-collector --print-capabilities` prints these sketches, with their
-parameter ranges under ASAPPlanner's `SketchParams` names (`alpha`, `k`,
+parameter ranges under ASAPQuery's `SketchParams` names (`alpha`, `k`,
 `precision`, `width`, `depth`, `heap_size`), and the operators the collector
-runs, as JSON in ASAPPlanner's vocabulary
+runs, as JSON in the planner's vocabulary (ASAPQuery's `asap-types`)
 (`src/otap/capabilities.rs`; golden copy in
 `tests/golden/capabilities.json`).
 

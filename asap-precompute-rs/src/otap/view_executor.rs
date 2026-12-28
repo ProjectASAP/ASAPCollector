@@ -1,5 +1,5 @@
 //! Builds the states of an installed plan's collector views on
-//! ASAPPlanner's executor.
+//! ASAPQuery's executor (`asap-executor`).
 //!
 //! Views of one source metric, tumbling width, retention and accepted-values key
 //! form a refresh group; each open window `(end - width, end]` of a group is one
@@ -31,8 +31,9 @@ use asap_executor::physical_planner::{compile, CompiledPhysicalDAG};
 use asap_executor::runtime::{IngestionOutputs, Limits, OutputStream, RunContext, Scope};
 use asap_executor::sources::{DataStore, MaterializedViewRequest, RawDataRequest};
 use asap_executor::summary_kernels::{DDSketchAccumulator, DatasketchesKLLAccumulator};
-use asap_executor::values::{Batch, BatchColumn, SchemaRef, StateColumn};
+use asap_executor::values::SchemaRef;
 use asap_executor::Error;
+use asap_executor::{Batch, BatchColumn, StateColumn};
 use asap_sketchlib::SketchAlgorithm;
 use asap_types::ir::operator::Source;
 use asap_types::ir::scalar::{resolve_column_ref, ColumnRef};
@@ -79,7 +80,8 @@ type Row = (u32, u64, f64);
 pub struct ViewExecutor {
     /// This instance's collector instance id, stamped on every state.
     instance_id: u64,
-    compiled: CompiledPhysicalDAG,
+    /// The views' compiled sub-DAG; `None` when there is no view.
+    compiled: Option<CompiledPhysicalDAG>,
     /// The views, by source metric name.
     metrics: HashMap<String, SourceMetric, ahash::RandomState>,
     pool: LocalPool,
@@ -284,6 +286,17 @@ impl ViewExecutor {
     /// [`Self::new`] with collector instance id `instance_id` (tests, and golden bytes).
     pub fn with_instance_id(views: &CollectorViews, instance_id: u64) -> Result<Self, Error> {
         let roots: Vec<u64> = views.views.iter().map(|v| v.identity.node_id).collect();
+        // No views (the planner pushed nothing to the collector): nothing
+        // to compile, and every point is ignored.
+        if roots.is_empty() {
+            return Ok(Self {
+                instance_id,
+                compiled: None,
+                metrics: HashMap::default(),
+                pool: LocalPool::new(),
+                counts: Vec::new(),
+            });
+        }
         let compiled = compile(&views.dag, &[], &roots)?;
         let promote_resource_attributes: Arc<[String]> =
             views.promote_resource_attributes.clone().into();
@@ -321,7 +334,7 @@ impl ViewExecutor {
         }
         Ok(Self {
             instance_id,
-            compiled,
+            compiled: Some(compiled),
             metrics,
             pool: LocalPool::new(),
             counts: vec![ViewSampleCounts::default(); views.views.len()],
@@ -454,13 +467,17 @@ impl ViewExecutor {
 
     /// Sends every group's taken rows to their runs.
     fn send(&mut self, emitted: &mut Emitted) {
+        // No view: no group, nothing to send.
+        let Some(compiled) = &self.compiled else {
+            return;
+        };
         for (name, metric) in &mut self.metrics {
             for group in &mut metric.groups {
                 group.send(
                     name,
                     &metric.series,
                     &mut metric.codes,
-                    &self.compiled,
+                    compiled,
                     &self.pool,
                     &mut emitted.failures,
                 );
@@ -1449,6 +1466,21 @@ mod tests {
             .filter(|((n, _, _), _)| *n == node)
             .map(|((_, series, end), s)| ((series, end), s.payload.clone()))
             .collect()
+    }
+
+    /// A collector-views file with an empty sub-DAG (the planner pushed
+    /// nothing to the collector) starts an executor that takes q01's
+    /// samples and builds no state.
+    #[test]
+    fn an_empty_dag_builds_no_state() {
+        let mut file: serde_json::Value = serde_json::from_str(Q01).unwrap();
+        file["dag"] = serde_json::json!({
+            "nodes": [], "edges": [], "roots": [], "scalar_roots": []
+        });
+        // No view reads `data`, so it is read raw.
+        file["backend_reads_raw"]["data"] = true.into();
+        let states = build(&file.to_string(), &samples(), 7);
+        assert!(states.is_empty());
     }
 
     /// q01 (DDSketch α 0.05 per series, 5 s windows over `data`): each
@@ -2445,15 +2477,18 @@ mod tests {
         assert_eq!(executor.counts(), [ViewSampleCounts::default()]);
     }
 
-    /// q01 with three more views of `data`: node 2, KLL k = 200 in 5 s
-    /// windows (its own refresh group: a KLL takes values q01's DDSketch
-    /// refuses), node 3, DDSketch α 0.01 in 10 s windows (its own runs), and
-    /// node 5, q01's DDSketch over a second `Scan` of the same schema (q01's
-    /// group, reading the shared `Scan` once). Each view's states are the
-    /// executor's own build of that view alone.
+    /// q01 with label matchers (`data{region="r0", service!="s1"}`) and
+    /// three more views of `data`: node 2, KLL k = 200 in 5 s windows (its
+    /// own refresh group: a KLL takes values q01's DDSketch refuses), node 3,
+    /// DDSketch α 0.01 in 10 s windows (its own runs), and node 5, q01's
+    /// DDSketch over a second `Scan` of the same schema that matches
+    /// `service!="s1"` only (q01's group, reading the shared `Scan` once; its
+    /// other selection gives it its own match key, as two views of one match
+    /// key are refused). Each view's states are the executor's own build of
+    /// that view alone.
     #[test]
     fn several_views_of_one_metric_share_its_batches() {
-        let mut file: serde_json::Value = serde_json::from_str(Q01).unwrap();
+        let mut file: serde_json::Value = serde_json::from_str(Q01_LABELS).unwrap();
         let chain = file["dag"]["nodes"][1].clone();
         let edge = file["dag"]["edges"][0].clone();
         let mut kll = chain.clone();
@@ -2473,14 +2508,25 @@ mod tests {
             edge["consumer"] = id.into();
             file["dag"]["edges"].as_array_mut().unwrap().push(edge);
         }
-        // Node 4: a second Scan of `data`, of the same schema as node 0;
-        // node 5: DDSketch α 0.05 in 5 s windows over it.
+        // Node 4: a second Scan of `data`, of the same schema as node 0,
+        // matching `service!="s1"` only; node 5: DDSketch α 0.05 in 5 s
+        // windows over it.
         let mut scan = file["dag"]["nodes"][0].clone();
         scan["id"] = 4.into();
+        scan["payload"]["NonASAP"]["Scan"]["predicates"]
+            .as_array_mut()
+            .unwrap()
+            .remove(0);
         let mut over_scan = file["dag"]["nodes"][1].clone();
         over_scan["id"] = 5.into();
         over_scan["payload"]["ASAP"]["SummaryTumblingWindowChain"]["child"] = 4.into();
         over_scan["parameters"] = serde_json::json!({"DDSketch": {"alpha": 0.05}});
+        // Its selection, as the planner derives it from its `Scan`: the
+        // `service` constraint alone.
+        over_scan["view_coverage"]["selection"][0]["columns"]
+            .as_array_mut()
+            .unwrap()
+            .remove(0);
         file["dag"]["nodes"]
             .as_array_mut()
             .unwrap()

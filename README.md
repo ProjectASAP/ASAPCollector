@@ -12,21 +12,23 @@ OTAP Dataflow's Arrow-native streaming model as a single unified
 
 ## Layout
 
-Three crates. [`asap-collector-otlp/`](./asap-collector-otlp) is how the
-collector's OTLP is read, with no dependencies: the OTLP → Prometheus label
-rules with their golden table, and the view metadata and state keys.
-[`asap-collector-contract/`](./asap-collector-contract) is the wire contract
-with the backend that ingests collector view states (sequence frame,
-`collector-views.json`, capabilities, exact state header, view match keys),
-and re-exports `asap-collector-otlp`'s modules; the backend pins both by
-git rev. [`asap-precompute-rs/`](./asap-precompute-rs) is the
-collector, at three feature levels, each `cargo build`-able on its own with
-no manual staging or overlay step:
+One crate, [`asap-precompute-rs/`](./asap-precompute-rs): the collector.
+The wire contract with the data plane that ingests collector view states
+(sequence frame, `collector-views.json`, view metadata and state keys,
+exact state header, view match keys, and the OTLP → Prometheus label rules
+with their golden table) is the crate `asap-collector-contract` of
+[ASAPQuery](https://github.com/ProjectASAP/ASAPQuery)
+(`crates/core/data-plane/asap-collector-contract/`), and what the collector
+declares it can run is `SourceCapabilities` in ASAPQuery's `asap-types`.
+The collector pins `asap-types`, `asap-executor` and
+`asap-collector-contract` at one ASAPQuery revision. It builds at three
+feature levels, each `cargo build`-able on its own with no manual staging
+or overlay step:
 
 | Feature | What it adds | Extra dependency |
 |---|---|---|
 | *(default, no features)* | Host-neutral precompute runtime — the sketch types, windowing, overflow policy. No Arrow, no OTAP, no Tokio. | — |
-| `otap` | Plugin config (`otap::config`) and the `sketch.*` carrier keys. | `arrow-array`, `arrow-schema`, `asap-collector-contract` (with `asap-types`) |
+| `otap` | Plugin config (`otap::config`) and the `sketch.*` carrier keys. | `arrow-array`, `arrow-schema`, `asap-collector-contract` and `asap-types` (ASAPQuery) |
 | `otap-engine` | The real OTAP node: `AsapSketchesProcessor` (a genuine `local::Processor<OtapPdata>`, `linkme`-registered) and its direct `StateEnvelope <-> OtapPdata` binding (`otap::codec`). | the real `otel-arrow-dfe-*` crates, via a plain git dependency pinned to a specific `open-telemetry/otel-arrow` commit — see `Cargo.toml` |
 
 `otap-engine`'s git dependency is what used to require staging this

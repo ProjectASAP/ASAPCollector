@@ -1,7 +1,7 @@
 //! The official OTAP dataflow engine with the ASAP nodes linked in.
 //!
 //! `asap-collector --print-capabilities` prints what the collector can run,
-//! in ASAPPlanner's vocabulary (`otap::capabilities`), and exits.
+//! in the planner's vocabulary (ASAPQuery's `asap-types`; `otap::capabilities`), and exits.
 //!
 //! `asap-collector --config pipeline.yaml` runs any pipeline the upstream
 //! `df_engine` runs, plus `urn:asap:processor:asap_sketches` and

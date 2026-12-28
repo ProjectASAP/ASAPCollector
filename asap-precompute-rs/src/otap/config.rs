@@ -25,8 +25,8 @@ use crate::sketches::{
     CountSketchWrapper, DDSketchObserver, DDSketchWrapper, HLLObserver, HLLWrapper, KLLObserver,
     KLLWrapper,
 };
-use asap_collector_contract::capabilities::{ParameterRange, SummaryInputKind};
 use asap_sketchlib::SketchAlgorithm;
+use asap_types::deployment_capabilities::source::{ParameterRange, SummaryInputKind};
 
 // -- Sketch-type spellings accepted in the plugin's TOML
 // -- `sketch_type` field. The strings are case-insensitively matched
@@ -240,7 +240,7 @@ pub fn resolve(config: &PluginConfig) -> Result<(PrecomputeConfig, SketchDispatc
     Ok((pcfg, dispatch))
 }
 
-/// One size parameter of a sketch type, by its ASAPPlanner `SketchParams`
+/// One size parameter of a sketch type, by its ASAPQuery `SketchParams`
 /// field name.
 #[derive(Clone, Copy, Debug)]
 pub struct SketchParameter {
@@ -272,7 +272,7 @@ impl SketchParameter {
 pub struct SketchTypeSpec {
     /// The `sketch_type` spelling (lowercase; matched case-insensitively).
     pub config_name: &'static str,
-    /// The ASAPPlanner / `asap_sketchlib` name of the sketch.
+    /// The planner (ASAPQuery) / `asap_sketchlib` name of the sketch.
     pub algorithm: SketchAlgorithm,
     /// What the sketch reads from a sample.
     pub input: SummaryInputKind,
