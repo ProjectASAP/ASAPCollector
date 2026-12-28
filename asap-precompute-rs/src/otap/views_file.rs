@@ -111,7 +111,8 @@ pub enum CollectorViewsError {
     },
     /// The file fails the contract's check
     /// ([`CollectorViewsFile::materialized_views`]): the sub-DAG is not a
-    /// valid installable DAG, or a metric is dropped that no view reads.
+    /// valid installable DAG, a metric is dropped that no view reads, or
+    /// two views have one match key.
     #[error("collector_views: {0}")]
     File(#[from] CollectorViewsFileError),
     /// A root of the sub-DAG is not a materialized view of it.
@@ -173,8 +174,9 @@ pub fn parse(text: &str) -> Result<CollectorViews, CollectorViewsError> {
     }
     let file: CollectorViewsFile = serde_json::from_str(text)?;
     // The contract's check: an empty sub-DAG (the planner pushed nothing to
-    // the collector) has no views; otherwise validates the DAG. Each view's
-    // key depends only on its node.
+    // the collector) has no views; otherwise validates the DAG. It also
+    // refuses a metric dropped that no view reads, and two views of one
+    // match key. Each view's key depends only on its node.
     let materialized = file.materialized_views()?;
     let nodes: HashMap<PhysicalASAPNodeId, &PhysicalASAPDAGNode> =
         file.dag.nodes.iter().map(|node| (node.id, node)).collect();
@@ -684,6 +686,33 @@ mod tests {
                 Err(CollectorViewsError::File(
                     CollectorViewsFileError::RawDroppedWithoutView { ref metric }
                 )) if metric == "data"
+            ),
+            "{:?}",
+            parse(&text)
+        );
+    }
+
+    /// q01 with its view twice (a second chain node 2 of the same
+    /// definition over the same `Scan`): a receiver could not tell the two
+    /// views' states apart, so the contract's check refuses the file.
+    #[test]
+    fn two_views_of_one_match_key_are_refused() {
+        let text = q01_with(|file| {
+            let dag = &mut file["dag"];
+            let mut copy = dag["nodes"][1].clone();
+            copy["id"] = 2.into();
+            dag["nodes"].as_array_mut().unwrap().push(copy);
+            let mut edge = dag["edges"][0].clone();
+            edge["consumer"] = 2.into();
+            dag["edges"].as_array_mut().unwrap().push(edge);
+            dag["roots"] = serde_json::json!([1, 2]);
+        });
+        assert!(
+            matches!(
+                parse(&text),
+                Err(CollectorViewsError::File(
+                    CollectorViewsFileError::SharedMatchKey(shared)
+                )) if (shared.first, shared.second) == (1, 2)
             ),
             "{:?}",
             parse(&text)
